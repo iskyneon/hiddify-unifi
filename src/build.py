@@ -35,7 +35,8 @@ def tar_payload() -> bytes:
     paths = [
         ROOT / "src/hiddify_unifi", ROOT / "src/bin",
         ROOT / "deploy", ROOT / "web", ROOT / "tests",
-        ROOT / "src/build.py",
+        ROOT / "src/build.py", ROOT / "install.sh",
+        ROOT / ".github/workflows", ROOT / "scripts/product_loader.sh.in",
     ]
     with tarfile.open(fileobj=output, mode="w:gz") as archive:
         for path in paths:
