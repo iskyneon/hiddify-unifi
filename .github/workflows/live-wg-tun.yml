@@ -1,0 +1,54 @@
+name: Private Live WG to Hiddify End-to-End
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/live-wg-tun.yml"
+      - "scripts/test_live_wg_tun.sh"
+      - "src/hiddify_unifi/live_dataplane.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hiddify-live-wg-tun
+  cancel-in-progress: false
+
+jobs:
+  live-wg-tun:
+    name: Verify actual WG to Core TUN to remote VLESS HTTPS and UDP
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - name: Require existing private subscription secret
+        env:
+          HIDDIFY_SUBSCRIPTION_URL: ${{ secrets.HIDDIFY_SUBSCRIPTION_URL }}
+        run: |
+          set -Eeuo pipefail
+          if [[ -z "$HIDDIFY_SUBSCRIPTION_URL" ]]; then
+            echo "::error::Set repository secret HIDDIFY_SUBSCRIPTION_URL"
+            exit 1
+          fi
+          echo "Private subscription secret available (content withheld)"
+      - name: Install networking test tools on disposable runner
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wireguard-tools dnsutils iptables
+      - name: Download SHA-256-verified Hiddify Core ARM64
+        run: |
+          set -Eeuo pipefail
+          bash scripts/package_core.sh "$RUNNER_TEMP/dist"
+          mkdir -p "$RUNNER_TEMP/core"
+          tar -xzf "$RUNNER_TEMP/dist/hiddify-unifi-core-v6.0.0-linux-arm64.tar.gz" \
+            -C "$RUNNER_TEMP/core"
+          (cd "$RUNNER_TEMP/core" && sha256sum --check SHA256SUMS)
+      - name: Test real HTTPS and UDP DNS over WireGuard and Core TUN
+        env:
+          HIDDIFY_SUBSCRIPTION_URL: ${{ secrets.HIDDIFY_SUBSCRIPTION_URL }}
+          HIDDIFY_CORE_BIN: "${{ runner.temp }}/core/bin/hiddify-core"
+        run: |
+          bash scripts/test_live_wg_tun.sh
