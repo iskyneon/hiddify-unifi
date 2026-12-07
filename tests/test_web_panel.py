@@ -131,6 +131,7 @@ class PanelAuthTests(unittest.TestCase):
         for path, body in (("/settings/get", {}), ("/settings/update", {"revision": "old", "settings": {}}),
                            ("/events/list", {}), ("/history", {"hours": 24}),
                            ("/diagnostics/start", {"alias": "demo"}), ("/diagnostics/cancel", {"job_id": "id"}),
+                           ("/connections/operation/status", {}), ("/connections/operation/cancel", {"job_id": "id"}),
                            ("/subscription/update", {"alias": "demo"}), ("/subscription/delete", {"alias": "demo"})):
             with self.subTest(path=path):
                 before = len(self.provider.calls)

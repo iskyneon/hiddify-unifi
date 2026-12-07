@@ -9,9 +9,12 @@ function connection(patch={}){
     network_id:"native-1",enabled:false,state:"disabled",message:"",public_ip:null,latency_ms:null,
     native_verified:true,native_enabled:false,health_checked:false,policies:[],selection_mode:"manual",candidate_ids:[],...patch};
 }
+function operationJob(patch={}){
+  return {job_id:"c".repeat(32),request_id:"d".repeat(32),kind:"update",slot:1,connection_id:CONNECTION_ID,name:"Home VPN",state:"queued",phase:"queued",tested:0,total:2,healthy:0,cancellable:true,message:"",error_code:null,result:null,...patch};
+}
 function fixture(patch={}){
-  return {version:"0.3.1b",site:"default",mode:"native-connections",activation_supported:true,network_api_available:true,
-    subscriptions:[{alias:"demo",name:"Demo",count:2,revision:"demo-1",used_by:[]},{alias:"backup",name:"Backup",count:1,revision:"backup-1",used_by:[]}],connections:[],native_ui:{state:"current"},...patch};
+  return {version:"0.3.2b",site:"default",mode:"native-connections",activation_supported:true,network_api_available:true,
+    subscriptions:[{alias:"demo",name:"Demo",count:2,revision:"demo-1",used_by:[]},{alias:"backup",name:"Backup",count:1,revision:"backup-1",used_by:[]}],connections:[],connection_operation:null,native_ui:{state:"current"},...patch};
 }
 function memoryStorage(){
   const values=new Map();return {values,getItem:key=>values.has(key)?values.get(key):null,setItem:(key,value)=>values.set(key,String(value)),removeItem:key=>values.delete(key)};
@@ -37,7 +40,18 @@ function fakeAPI(state=fixture()){
   const nativeNetworks=state.policy_networks||state.connections.filter(row=>row.network_id).map(row=>({_id:row.network_id,name:row.name,enabled:row.enabled,purpose:"vpn-client"}));
   const api={state,calls,failures,servers,routes:copy(nativeRoutes),networks:copy(nativeNetworks),nativeWriteFailures:new Map(),nativeToken:"ui-test-csrf",panelToken:"ui-test-csrf",
     events:state.test_events||[],history:state.test_history||null,diagnosticJob:state.test_diagnostic_job||null,
-    settings:{version:"0.3.1b",channel:"Beta",core_version:"test-core",revision:"settings-1",settings:{health_url:"https://1.1.1.1/cdn-cgi/trace",health_interval:10,health_timeout:8,failure_threshold:3,failover_cooldown:60,candidate_concurrency:2}},
+    settings:{version:"0.3.2b",channel:"Beta",core_version:"test-core",revision:"settings-1",settings:{health_url:"https://1.1.1.1/cdn-cgi/trace",health_interval:10,health_timeout:8,failure_threshold:3,failover_cooldown:60,candidate_concurrency:2}},
+    completeSelection(state="completed"){
+      const job=api.state.connection_operation;assert.ok(job);
+      if(state==="completed"){
+        const payload=api.selectionPayload,previous=api.state.connections.find(row=>row.connection_id===job.connection_id),alias=payload.alias||previous?.alias;
+        const server=servers[alias].find(row=>row.compatible!==false&&(!payload.candidate_ids?.length||payload.candidate_ids.includes(row.id)));
+        const result=previous||connection({slot:Math.max(0,...api.state.connections.map(row=>row.slot))+1});
+        Object.assign(result,payload,{endpoint_id:server.id,endpoint_name:server.name,enabled:true,state:"connecting",selection_mode:"automatic"});
+        if(!previous)api.state.connections.push(result);job.result={slot:result.slot,connection_id:result.connection_id};
+      }
+      Object.assign(job,{state,phase:"finished",cancellable:false});return job;
+    },
     holdNext(path){let release;const promise=new Promise(resolve=>{release=resolve});const held={path,promise,release,signal:null};holds.push(held);return held},
     async fetch(url,options={}){
       const routesMatch=/^\/proxy\/network\/v2\/api\/site\/([^/]+)\/trafficroutes(?:\/([^/]+))?$/.exec(url);
@@ -55,7 +69,7 @@ function fakeAPI(state=fixture()){
         held.promise.then(()=>{options.signal.removeEventListener("abort",abort);resolve()});
       })}
       if(options.signal.aborted){const error=Error("Aborted");error.name="AbortError";throw error}
-      if(path.startsWith("connections/")&&path!=="connections/create"){
+      if(["connections/update","connections/enable","connections/delete"].includes(path)){
         const selected=api.state.connections.find(row=>row.slot===payload.slot);
         if(!selected||!payload.connection_id||selected.connection_id!==payload.connection_id)return {ok:false,status:409,headers:{get:()=>"ui-test-csrf"},json:async()=>({error:"The connection changed. Refresh before retrying."})};
       }
@@ -99,6 +113,17 @@ function fakeAPI(state=fixture()){
         else if(path==="subscription/delete"){assert.equal(selected.used_by.length,0);api.state.subscriptions=api.state.subscriptions.filter(item=>item!==selected);body={deleted:true}}
         else{Object.assign(selected,{name:payload.name,revision:selected.revision+"x"});body=selected}
       }
+      else if(path==="connections/operation/status")body=api.state.connection_operation;
+      else if(path==="connections/operation/cancel"){
+        const job=api.state.connection_operation;
+        if(!job||job.job_id!==payload.job_id||!job.cancellable){failure="Select a cancellable server-selection job";body={error:failure}}
+        else{Object.assign(job,{state:"cancelling",cancellable:false});body=job}
+      }
+      else if(["connections/create","connections/update","connections/enable"].includes(path)&&payload.enabled&&(payload.selection_mode==="automatic"||path==="connections/enable"&&api.state.connections.find(row=>row.slot===payload.slot)?.selection_mode==="automatic")){
+        assert.match(payload.request_id,/^[a-f0-9]{32}$/);const previous=api.state.connections.find(row=>row.slot===payload.slot);
+        if(["queued","running","cancelling"].includes(api.state.connection_operation?.state)){failure="Server selection is already running";body={error:failure}}
+        else{api.selectionPayload=copy(payload);api.state.connection_operation=operationJob({job_id:payload.request_id,request_id:payload.request_id,kind:path.split("/")[1],slot:previous?.slot??null,connection_id:previous?.connection_id??null,name:payload.name||previous?.name});body={operation:api.state.connection_operation}}
+      }
       else if(path==="connections/create"){
         const slot=Math.max(0,...api.state.connections.map(row=>row.slot))+1;
         const server=servers[payload.alias].find(row=>row.id===payload.endpoint_id)||servers[payload.alias].find(row=>row.compatible!==false&&(!payload.candidate_ids?.length||payload.candidate_ids.includes(row.id)));
@@ -106,6 +131,7 @@ function fakeAPI(state=fixture()){
         api.state.connections.push(body);
       }else if(path==="connections/update"||path==="connections/enable"){
         body=api.state.connections.find(row=>row.slot===payload.slot);assert.ok(body,"existing connection");
+        if(path==="connections/enable"&&!payload.enabled&&api.state.connection_operation?.connection_id===body.connection_id&&["queued","running","cancelling"].includes(api.state.connection_operation.state))Object.assign(api.state.connection_operation,{state:"cancelling",cancellable:false});
         Object.assign(body,payload,{state:payload.enabled?"connecting":"disabled"});
         if(payload.endpoint_id){const server=servers[payload.alias].find(row=>row.id===payload.endpoint_id);Object.assign(body,{endpoint_name:server.name,protocol:server.protocol})}
       }else if(path==="connections/delete"){
@@ -363,7 +389,7 @@ async function behaviorSuite(name,makeUI){
     pending.release();await ui.click("Refresh policies");assert.match(ui.policyRow("guest"),/Guest devices/);assert.equal(ui.clock.intervals.size,1);
   },policyFixture());
   await test("beta navigation removes global Refresh and exposes actual monitoring settings",async ui=>{
-    assert.equal(ui.button("Refresh"),null);await ui.click("Settings");assert.equal(ui.activeTab(),"settings");assert.match(ui.text(),/Beta/);assert.match(ui.text(),/0\.3\.1b/);assert.match(ui.text(),/test-core/);
+    assert.equal(ui.button("Refresh"),null);await ui.click("Settings");assert.equal(ui.activeTab(),"settings");assert.match(ui.text(),/Beta/);assert.match(ui.text(),/0\.3\.2b/);assert.match(ui.text(),/test-core/);
     assert.equal(ui.field("Health check URL").value,"https://1.1.1.1/cdn-cgi/trace");assert.equal(String(ui.field("Check interval (seconds)").value),"10");
     await ui.change("Check interval (seconds)","20");await ui.change("Timeout (seconds)","25");await ui.click("Save settings");
     assert.match(ui.text(),/timeout must not exceed/);assert.equal(ui.api.calls.filter(call=>call.path==="settings/update").length,0);
@@ -394,13 +420,63 @@ async function behaviorSuite(name,makeUI){
     await ui.click("Add connection");await ui.change("Subscription","demo");await ui.change("Server selection","automatic");assert.equal(ui.button("Create connection").disabled,true);
     await ui.change("Connection name","Automatic home");assert.equal(ui.field("Use Unsupported endpoint").disabled,true);
     await ui.check("Use all compatible servers",false);await ui.check("Use West WS",false);assert.equal(ui.field("Use East XHTTP").checked,true);
-    await ui.click("Create connection");assert.deepEqual(mutations(ui).at(-1).body,{name:"Automatic home",alias:"demo",endpoint_id:"",enabled:true,selection_mode:"automatic",candidate_ids:["xhttp"]});assert.match(ui.card(1),/Automatic/);
+    await ui.click("Create connection");const {request_id,...payload}=mutations(ui).at(-1).body;assert.match(request_id,/^[a-f0-9]{32}$/);assert.deepEqual(payload,{name:"Automatic home",alias:"demo",endpoint_id:"",enabled:true,selection_mode:"automatic",candidate_ids:["xhttp"]});assert.equal(ui.api.state.connections.length,0);assert.match(ui.text(),/Waiting to select a server/);
   });
   await test("disabled automatic connections need an explicit staging server",async ui=>{
     await ui.click("Add connection");await ui.change("Subscription","demo");await ui.change("Server selection","automatic");await ui.check("Enable connection",false);
     assert.equal(ui.field("Initial server").value,"");assert.equal(ui.button("Create connection").disabled,true);await ui.change("Initial server","ws");assert.equal(ui.field("Connection name").value,"West WS");
     await ui.click("Create connection");assert.equal(mutations(ui).at(-1).body.endpoint_id,"ws");assert.equal(mutations(ui).at(-1).body.enabled,false);assert.equal(mutations(ui).at(-1).body.selection_mode,"automatic");
   });
+  await test("a delayed automatic enqueue keeps navigation, settings and state/history reads active",async ui=>{
+    await ui.click("Edit",1);await ui.change("Server selection","automatic");await ui.check("Enable connection",true);
+    const held=ui.api.holdNext("connections/update"),saving=ui.button("Save changes").invoke();await ui.settle();
+    assert.equal(ui.button("Save changes").disabled,true);assert.equal(ui.button("Edit",2).disabled,false);assert.equal(ui.button("Delete",2).disabled,false);
+    const before=ui.api.calls.filter(call=>call.path==="state").length;
+    await ui.click("Events");await ui.poll();assert.equal(ui.activeTab(),"events");assert.ok(ui.api.calls.some(call=>call.path==="events/list"));
+    await ui.click("Settings");assert.equal(ui.field("Health check URL").value,"https://1.1.1.1/cdn-cgi/trace");await ui.poll();
+    await ui.click("Connections");await ui.click("1 h");assert.equal(ui.api.calls.filter(call=>call.path==="history").at(-1).body.hours,1);
+    assert.ok(ui.api.calls.filter(call=>call.path==="state").length>before);assert.equal(held.signal.aborted,false,"navigation must not abort enqueue");
+    held.release();await saving;await ui.settle();assert.equal(ui.button("Save changes"),null);
+    assert.match(ui.card(1),/Waiting to select a server/);assert.equal(ui.button("Edit",1).disabled,true);assert.equal(ui.button("Delete",1).disabled,true);assert.equal(ui.button("Stop",1).disabled,false);
+    Object.assign(ui.api.state.connection_operation,{state:"running",phase:"selecting",tested:1,healthy:1});await ui.poll();assert.match(ui.card(1),/1 of 2 servers checked · 1 healthy/);
+    await ui.click("Connect",2);assert.equal(ui.api.state.connections[1].enabled,true);assert.equal(ui.api.state.connections[0].network_id,"native-1");
+  },fixture({connections:[connection(),connection({slot:2,connection_id:"2".repeat(32),name:"Other VPN",network_id:"native-2"})]}));
+  await test("accepted automatic creation shows a cancellable job without claiming a native connection",async ui=>{
+    await ui.click("Add connection");await ui.change("Connection name","Automatic home");await ui.change("Subscription","demo");await ui.change("Server selection","automatic");await ui.click("Create connection");
+    const request=mutations(ui).at(-1).body;assert.match(request.request_id,/^[a-f0-9]{32}$/);assert.equal(ui.api.state.connections.length,0);assert.equal(ui.button("Create connection"),null);
+    assert.match(ui.text(),/Automatic home.*Waiting to select a server/);assert.equal(ui.button("Cancel selection").disabled,false);
+    ui.api.completeSelection();await ui.poll();assert.match(ui.card(1),/Connecting/);assert.match(ui.card(1),/Server selection completed/);assert.doesNotMatch(ui.card(1),/Online/);
+    assert.equal(ui.button("Cancel selection"),null);assert.equal(ui.api.calls.filter(call=>call.path==="connections/create").length,1);
+  });
+  await test("restored selection is cancelled by exact job identity while reads remain live",async ui=>{
+    assert.match(ui.card(1),/1 of 2 servers checked/);const held=ui.api.holdNext("connections/operation/cancel"),cancelling=ui.button("Cancel selection").invoke();await ui.settle();
+    await ui.click("Events");await ui.poll();assert.equal(ui.activeTab(),"events");held.release();await cancelling;await ui.settle();await ui.click("Connections");
+    assert.deepEqual(ui.api.calls.find(call=>call.path==="connections/operation/cancel").body,{job_id:"c".repeat(32)});assert.match(ui.card(1),/Cancelling server selection/);
+    ui.api.completeSelection("cancelled");await ui.poll();assert.match(ui.card(1),/Server selection cancelled/);assert.equal(ui.api.state.connections[0].enabled,false);assert.equal(ui.button("Edit",1).disabled,false);
+  },fixture({connections:[connection()],connection_operation:operationJob({state:"running",phase:"selecting",tested:1})}));
+  await test("Stop cancels a pending selection for a stopped profile and applying prevents conflicts",async ui=>{
+    const saved=ui.api.state.connections[0];assert.equal(saved.enabled,false);await ui.click("Stop",1);
+    assert.deepEqual(ui.api.calls.find(call=>call.path==="connections/enable").body,{slot:1,connection_id:CONNECTION_ID,enabled:false});assert.equal(saved.enabled,false);assert.equal(ui.api.state.connection_operation.state,"cancelling");
+    ui.api.completeSelection("cancelled");await ui.poll();
+    ui.api.state.connection_operation=operationJob({job_id:"e".repeat(32),state:"running",phase:"applying",cancellable:false});await ui.poll();
+    assert.equal(ui.button("Stop",1).disabled,true);assert.equal(ui.button("Edit",1).disabled,true);assert.equal(ui.button("Delete",1).disabled,true);assert.equal(ui.button("Cancel selection"),null);
+    await ui.button("Stop",1).invoke();assert.equal(ui.api.calls.filter(call=>call.path==="connections/enable").length,1);await ui.click("Settings");assert.equal(ui.activeTab(),"settings");
+  },fixture({connections:[connection()],connection_operation:operationJob({state:"running",phase:"selecting"})}));
+  await test("uncertain enqueue is observed without an automatic retry or stale editor closure",async ui=>{
+    await ui.click("Edit",1);await ui.change("Server selection","automatic");await ui.check("Enable connection",true);
+    const held=ui.api.holdNext("connections/update"),saving=ui.button("Save changes").invoke();await ui.settle();
+    const sent=ui.api.calls.find(call=>call.path==="connections/update").body;
+    ui.api.state.connection_operation=operationJob({request_id:sent.request_id,state:"running",phase:"selecting"});
+    await ui.click("Edit",2);await ui.change("Connection name","Unsubmitted other draft");
+    ui.clock.expire(30000);await saving;await ui.settle();assert.equal(held.signal.aborted,true);assert.equal(ui.api.calls.filter(call=>call.path==="connections/update").length,1);
+    assert.equal(ui.field("Connection name").value,"Unsubmitted other draft");assert.match(ui.card(1),/Selecting a server/);
+  },fixture({connections:[connection(),connection({slot:2,connection_id:"2".repeat(32),name:"Other VPN",network_id:"native-2"})]}));
+  await test("leaving a durable selection running does not cancel it and storage failures are explicit",async ui=>{
+    assert.match(ui.card(1),/Selecting a server/);await ui.unmount();assert.equal(ui.api.calls.filter(call=>call.path==="connections/operation/cancel").length,0);
+  },fixture({connections:[connection()],connection_operation:operationJob({state:"running",phase:"selecting"})}));
+  await test("connection-operation storage errors are displayed without an invented job",async ui=>{
+    assert.match(ui.text(),/Saved connection operation could not be verified/);assert.equal(ui.button("Cancel selection"),null);assert.doesNotMatch(ui.text(),/Waiting to select a server/);
+  },fixture({connection_operation_error:"Saved connection operation could not be verified"}));
   await test("subscription edits retain blank URLs and deletion checks revision and usage",async ui=>{
     await ui.click("Subscriptions");await ui.click("Edit subscription",{subscription:"demo"});assert.equal(ui.field("Replacement subscription URL").value,"");await ui.change("Display name","Family servers");await ui.click("Save subscription");
     assert.deepEqual(ui.api.calls.find(call=>call.path==="subscription/update").body,{alias:"demo",name:"Family servers",url:"",revision:"demo-1"});assert.match(ui.text(),/Family servers/);
@@ -467,4 +543,4 @@ async function behaviorSuite(name,makeUI){
   });
   console.log(name+" connection, policy and beta behavior: "+passed+" checks passed.");
 }
-module.exports={assert,copy,settle,fixture,connection,policyRoute,memoryStorage,timers,fakeAPI,visibleText,behaviorSuite};
+module.exports={assert,copy,settle,fixture,connection,operationJob,policyRoute,memoryStorage,timers,fakeAPI,visibleText,behaviorSuite};

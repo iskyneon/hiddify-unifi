@@ -233,7 +233,7 @@ class SystemRuntime:
 class ConnectionRuntime:
     def __init__(self, root=DEFAULT_ROOT, *, native_reader=None, handshake_reader=None, runtime=None, clock=None,
                  executor=None, scanner=None, renderer=None, failover_executor=None, settings_loader=None,
-                 diagnostics=None):
+                 diagnostics=None, connection_jobs=None):
         self.root = Path(root)
         self.native_reader = native_reader or query_native_clients_raw
         self.handshake_reader = handshake_reader or read_native_handshakes
@@ -250,6 +250,7 @@ class ConnectionRuntime:
         self.failover_pool = failover_executor or ThreadPoolExecutor(max_workers=1, thread_name_prefix="hiddify-failover")
         self.switch_futures = {}
         self.diagnostics = diagnostics
+        self.connection_jobs = connection_jobs
 
     def _save(self, record, **changes):
         record.update(changes, updated_at=self.clock())
@@ -550,11 +551,16 @@ class ConnectionRuntime:
             pass
         if self.diagnostics is not None:
             self.diagnostics.tick()
+        if self.connection_jobs is not None:
+            self.connection_jobs.tick()
 
     def run(self):
         if self.diagnostics is None:
             from .diagnostics import DiagnosticJobs
             self.diagnostics = DiagnosticJobs(self.root)
+        if self.connection_jobs is None:
+            from .connection_jobs import ConnectionJobs
+            self.connection_jobs = ConnectionJobs(self.root)
         while not self.stop_event.is_set():
             try:
                 self.tick()
@@ -566,6 +572,8 @@ class ConnectionRuntime:
 
     def close(self):
         self.stop_event.set()
+        if self.connection_jobs is not None:
+            self.connection_jobs.close()
         if self.diagnostics is not None:
             self.diagnostics.close()
         self.pool.shutdown(wait=True, cancel_futures=True)

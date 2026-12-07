@@ -1,144 +1,149 @@
-# Development and safety
+# Hiddify UniFi development
 
-Status: 0.1.0-alpha.5. The complete experimental installer includes a local
-proxy client, authenticated panel and native Settings → VPN tab. Hiddify's
-native UI works without Amnezia UniFi; an existing shared UI owner is optional.
-Native VPN/PBR objects can be created disabled with explicit confirmation.
-Automatic activation and production gateway traffic forwarding remain unverified.
+The Beta application uses native UniFi VPN Client profiles backed by Core's
+userspace WireGuard endpoint. Start with [Architecture](architecture.md) for
+the current traffic path and ownership model. The older TUN and disabled-pilot
+workflows remain historical experiments.
 
-## Offline Python tests
+## Local checks
 
-On a development machine with Python >= 3.10:
+Use Python 3.10 or later and Node.js on a development machine:
 
-    python3 -m pip install -e .
-    python3 -m unittest discover -s tests -v
-    hiddify-unifi --home /tmp/hiddify-dev doctor
+```bash
+python3 -m pip install -e .
+python3 -m unittest discover -s tests -v
+python3 scripts/sync_policy_core.py --check
+node scripts/test_policies_core.js
+node scripts/test_native_ui.js
+node scripts/test_standalone_ui.js
+```
 
-Use the Hiddify Core CLI binary (v6.0.0 currently) for actual parsing:
+The Python suite uses injected native APIs, processes and clocks to exercise
+lifecycle behavior. The JavaScript behavior suites exercise the shipped
+interfaces with synthetic data. They are separate from the real ARM64 packet
+and Chromium checks in CI.
 
-    hiddify-unifi --home /tmp/hiddify-dev --core /path/to/hiddify-core subscription add demo --url-file /path/to/secret-url.txt
-    hiddify-unifi --home /tmp/hiddify-dev subscription list
-    hiddify-unifi --home /tmp/hiddify-dev subscription show demo
-    hiddify-unifi --home /tmp/hiddify-dev --core /path/to/hiddify-core subscription refresh demo
+Edit `web/policies-core.js` for shared policy behavior, then run:
 
-Do not paste credential-bearing subscription URLs in shell commands or logs.
-The URL file should have mode 0600. Neither URL nor parsed proxy credentials
-are returned by list/show. Raw subscription content remains in private storage.
+```bash
+python3 scripts/sync_policy_core.py
+```
 
-## Offline engine and local WireGuard bridge
+That command embeds the same controller in both self-contained panels. CI and
+the package builder check for divergence.
 
-Choose an endpoint ID from `subscription show demo`:
+## Bundled Core
 
-    hiddify-unifi --home /tmp/hiddify-dev --core /path/to/hiddify-core engine render demo ENDPOINT_ID 1
+The package uses the committed precompiled Linux ARM64 Core:
 
-This writes `connections/1/engine.json` (0600), using only the selected remote
-outbound and an IPv4 TUN named `hidt1`. Its `auto_route` and `auto_redirect`
-flags are **false**. The upstream `parse` command validates the outbound but
-strips the routing/inbound fields, so full validation requires an isolated runtime
-test. Chained detours are explicitly rejected in this milestone.
+| Item | Pin |
+| --- | --- |
+| Hiddify Core | `v6.0.0` |
+| Core source commit | `e2975bc3daf6a7571623637deebd9beb54fcfaba` |
+| Hiddify sing-box commit | `e4ec26bfb0fc0f2ff189612326e26070e8abe815` |
+| Build | Native pure Go, `NAIVE=0` |
+| Binary SHA-256 | `99e0e9b1be0e2be95f62fe221d2c57802ffc79f2fb4eb393ac43deebf12a828f` |
 
-Stage a native WireGuard client profile and kernel peer offline (requires
-`wg` from wireguard-tools):
+Provenance is recorded in [`src/bin/versions.json`](../src/bin/versions.json)
+and [`BUILD-INFO.txt`](../src/bin/BUILD-INFO.txt). Their original product-release
+field identifies the binary build's provenance; the application version is
+defined separately. See [Binary policy](binary-policy.md) for packaging and
+licensing details.
 
-    hiddify-unifi --home /tmp/hiddify-dev bridge render 1
+The subscription parser can recognize more configurations than this specific
+binary and managed renderer can run. Runtime candidate checks establish actual
+upstream responsiveness for a selected configuration. The release's real
+traffic checks currently cover VLESS WS and XHTTP; they do not establish every
+recognized protocol or transport.
 
-Secret files `native-client.conf` and `wg-bridge.conf` are written 0600.
-No UDP port is opened, and NO native VPN client or PBR rule is created. Do not
-import the native profile before a trusted, isolated bridge listener and egress
-firewall are implemented. The host-side kernel WireGuard listener will need
-explicit access restrictions: upstream `wg` does not accept a generic
-`ListenIP` setting.
+## Browser checks
 
-## Network namespace prototype
+[`scripts/test_beta_browser.js`](../scripts/test_beta_browser.js) renders the
+exact native and standalone assets in Chromium with public synthetic API
+fixtures. The native test host provides the documented React/component adapter
+surface; it is not a live UniFi controller. The script exercises settings,
+events, history, diagnostics and policy review, captures desktop/mobile images
+and checks browser errors and horizontal overflow.
 
-Read-only preview:
+The workflow pins React and Playwright versions and uploads the screenshots as
+an artifact. Example data must remain clearly illustrative. Do not copy real
+subscription URLs, credentials or customer gateway details into fixtures or
+documentation images.
 
-    hiddify-unifi namespace plan
-    hiddify-unifi namespace status
+## ARM64 packet and candidate checks
 
-On a disposable Linux test gateway only, root can opt in to an isolated
-namespace with no WAN connectivity and blocked IPv4/IPv6 default routes:
+The [managed WireGuard workflow](../.github/workflows/managed-wireguard.yml)
+runs the production renderer and exact bundled Core on disposable ARM64
+runners. Its checks include:
 
-    hiddify-unifi namespace prepare --confirm-experimental
+- A native kernel WireGuard peer and a forwarded LAN IPv4 source without NAT.
+- Real HTTPS requests, UDP DNS and hostname resolution over VLESS WS and XHTTP.
+- Core upstream routing when the main table has no default route and the WAN
+  is available only through a policy table.
+- Process-owned UDP and SOCKS listeners, fresh native handshake evidence,
+  nonloopback ingress rejection and endpoint host-service isolation.
+- Loss of VPN traffic after Core stops while the runner's ordinary WAN stays
+  reachable.
+- Actual candidate probes, negative proxy cases, process limits, cancellation
+  and cleanup without modifying a managed endpoint.
 
-To remove the owned namespace when it contains no running processes:
+Live checks read `HIDDIFY_SUBSCRIPTION_URL` from repository Actions secrets.
+The URL is not committed, printed, copied to a gateway or included in an
+artifact. Import the gateway's subscription separately through its authenticated
+interface.
 
-    hiddify-unifi namespace remove --confirm-experimental
+Networking scripts require an explicitly marked disposable CI environment and
+create temporary namespaces and scoped forwarding rules. They are test
+harnesses, not gateway installation steps.
 
-Namespace name is fixed to hidunifi and cannot overwrite the awgm namespace
-managed by Amnezia UniFi. The implementation refuses to modify an existing
-namespace or delete a namespace it cannot prove it owns.
+## Package construction and publication
 
-### Namespace ingress route guard
+To build the complete self-extracting package from a checkout containing the
+pinned binary:
 
-This optional, explicitly confirmed operation applies only inside an owned
-`hidunifi` namespace and first installs blackhole IPv4 / unreachable IPv6
-defaults in per-slot tables:
+```bash
+python3 src/build.py
+```
 
-    hiddify-unifi guard plan 1
-    hiddify-unifi guard status 1
-    hiddify-unifi guard arm 1 --confirm-experimental
+The builder creates a versioned `.run` file and SHA-256 manifest in `dist/`.
+The package includes the Core, application, web assets and deployment scripts;
+development tests are excluded. Product installation performs compatibility
+and ownership checks on the target gateway.
 
-The route rules use `iif hidb1 lookup 2401`, while the source namespace main
-default remains blocked in this milestone. They are tested on Linux in
-`.github/workflows/route-guard.yml`, with a simulated egress interface:
-packets arriving on `hidb1` cannot select that egress route.
+The normal release path uses the package job after the managed WireGuard,
+candidate and browser gates. The [publication workflow](../.github/workflows/publish-managed-installer.yml)
+checks the source commit, successful run, immutable artifact identity and
+digest, then promotes that exact package. It also checks that runtime and
+packaging inputs have not changed between the tested source and publication.
 
-**Do not run upstream Hiddify Router Mode in the host network namespace.**
-Its nftables rules would compete with UniFi-managed firewall and routing.
-There is no veth, core process or native PBR binding in this prototype.
+The public-install job downloads the tag-pinned bootstrap and release assets
+without an authentication header. On an Amnezia-free UniFi asset fixture, it
+checks fresh installation, automatic upgrade of saved state, preserved native
+identity/keys/subscriptions/settings/telemetry, exact restoration on removal
+and refusal to overwrite a partial installation.
 
-## ARM64 engine artifact
+## Verification scope
 
-GitHub Actions > ARM64 Hiddify Core Bundle packages the **official released
-binary**, not a locally compiled version. The pinned release is
-hiddify/hiddify-core v6.0.0 with SHA-256
-fa16d615468e15fff7b2e1da12b6c1d29864a0149e9ffd30a36bd08fdcc35cb5.
-The script refuses a checksum mismatch or unexpected architecture. Additional jobs execute the binary and test rendering on actual Linux ARM64 runners.
-The TUN startup smoke job uses its own disposable network namespace. Bundles are
-CI test artifacts, not installation packages. The upstream license is included.
+| Evidence | What it establishes |
+| --- | --- |
+| Offline lifecycle tests | Ownership, lost responses, rollback, native toggles, generation checks, settings revisions and stale result handling under controlled scenarios |
+| Chromium fixtures | Behavior and rendering of the shipped assets against known API data |
+| Network 11.1.61 asset fixture | Independent native UI integration, upgrade and removal on that asset layout |
+| ARM64 packet checks | The exact Core and production renderer carry actual tested traffic in the runner topology |
+| Operator report from SkyHome | An earlier managed connection build reached Online on the UDM Pro |
 
-The official linux-arm64 release contains a standalone hiddify-core executable.
-Its companion libcronet.so, when present, is preserved beside the executable.
-Runtime library requirements still need target hardware verification.
+The physical gateway's UniFi OS version is not established by the current
+acceptance record. The Network 11.1.61 fixture is not a claim that the same
+version is installed on SkyHome. New Beta workflows, actual LAN routing, DNS,
+native Kill Switch behavior, reboot recovery and continued coexistence still
+need their own on-device acceptance. A successful runner test cannot establish
+those gateway-specific results.
 
-## Linux-only dataplane integration tests
+## Earlier experiments
 
-Three independent CI paths are available:
-
-- `route-guard.yml`: real namespace route policy, IPv4/IPv6 fallbacks,
-  and an injected dummy egress interface to detect unintended bypasses.
-- `bridge-smoke.yml`: kernel WireGuard handshake from a simulated native
-  UniFi client to a kernel WG interface moved into the `hidunifi` namespace.
-- `core-bundle.yml`: official ARM64 Core v6.0.0 download/verification,
-  VLESS WebSocket + XHTTP parsing, live TUN startup, and
-  `scripts/test_wg_tun.sh` (test-only WG client packets delivered into
-  the Core TUN). Test addresses are synthetic.
-
-The test harness temporarily adds a route to the Core TUN *inside the test
-namespace* and confirms its packet counters increase. It does **not** prove
-remote VPN server access, DNS correctness or full TCP/UDP proxy traversal.
-No installation or host WAN modification is performed on a UniFi gateway.
-
-## Real proxy end-to-end verification (Linux CI only)
-
-A separate opt-in/relevant-code-change workflow runs the full path with
-an actual private subscription held as GitHub Actions Secret. Three jobs test
-VLESS/WS, VLESS/XHTTP and VLESS/HTTP. The disposable runner has a simulated
-native UniFi WireGuard client, isolated `hidunifi` WG bridge, real Core TUN,
-dedicated Linux veth egress and test-scoped NAT. Each requires actual HTTPS 204,
-UDP DNS and fail-closed routing after forced Core termination.
-
-[Passed 3/3 on 2026-12-07](https://github.com/iskyneon/hiddify-unifi/actions/runs/47833361840).
-This does not validate production UniFi OS integration or DNS leak protection
-on the gateway itself. Do not copy the disposable runner NAT rules into UniFi.
-
-## Remaining gateway milestones
-
-1. Verify independent native UI installation and update on physical UDM Pro.
-2. Verify disabled native VPN/PBR creation and scoped rollback against its real API.
-3. Validate the existing WG → TUN runtime, DNS, MTU and fail-closed behavior with
-   UniFi's actual firewall and routing on an isolated test LAN.
-4. Add explicitly confirmed activation and reliable runtime recovery only after
-   those checks. Existing Linux ARM64 CI does not establish gateway compatibility.
-
+The repository retains SOCKS testing, kernel WireGuard bridge/TUN staging,
+namespace guard and disabled native-pilot modules for development history.
+Their guides are [Functional test](functional-test.md), [Live testing](live-testing.md)
+and [Native UniFi pilot](native-unifi-pilot.md). They do not describe the current
+managed connection installation path. Use the root [README](../README.md) for
+the published one-command installation and removal procedures.

@@ -279,10 +279,14 @@ const HiddifyPolicies=(()=>{
  return {site,siteFromURL,id,equal,unwrap,eligibility,plan,destinations,preview,journalKey,validateJournal,journalAfterRefresh,completed,reset,run,createClient};
 })();
 // HIDDIFY_POLICIES_CORE_END
-  const API="/proxy/network/hiddify-native/api/",UI_VERSION="0.3.1b";
+  const API="/proxy/network/hiddify-native/api/",UI_VERSION="0.3.2b";
   const STATES={disabled:"Stopped",stopped:"Stopped",connecting:"Connecting…",online:"Online",failover:"Failover",offline:"Offline",error:"Error",unavailable:"Unavailable",unbound:"Profile missing",creating:"Creating…",deleting:"Deleting…",conflict:"Needs attention"};
   const HISTORY_STATES={online:"Online",failover:"Failover",offline:"Offline",disabled:"Disabled",unknown:"No data"};
   const JOB_ACTIVE=["queued","running","cancelling"];
+  const selectionActive=job=>JOB_ACTIVE.includes(job?.state);
+  const selectionMatches=(job,row)=>!!row?.connection_id&&(job?.connection_id||job?.result?.connection_id)===row.connection_id;
+  const selectionTitle=job=>({completed:"Server selection completed",cancelled:"Server selection cancelled",failed:"Server selection failed",cancelling:"Cancelling server selection…"}[job?.state]||({queued:"Waiting to select a server…",selecting:"Selecting a server…",applying:"Applying connection…"}[job?.phase])||"Preparing server selection…");
+  const actionId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,"0")).join("");
   const compatibleEndpoint=endpoint=>endpoint?.compatible!==false;
   const displaySubscription=item=>item.name||item.alias;
   const timeText=stamp=>Number.isFinite(stamp)?new Date(stamp*1000).toLocaleString():"—";
@@ -320,6 +324,7 @@ const HiddifyPolicies=(()=>{
   let snapshot=null,csrf="",fresh=false,busy="",form=null,deletion=null,endpoints=[],endpointsAlias="",endpointBusy=false;
   let active=true,poll=null,reading=null,endpointRead=null,endpointSeq=0,subscriptionSignature="",diagnosticSubscriptionSignature="";
   let policy=policyEmpty(""),policyContext=null,currentTab="connections";
+  let connectionJob=null,connectionPending={},jobEpoch=0,editorSeq=0;
   let extra={history:null,hours:24,historyError:"",events:[],eventsError:"",eventsLoaded:false,settings:null,settingsDraft:null,settingsError:"",settingsLoading:false,diagnosticAlias:"",diagnosticEndpoints:[],diagnosticAll:true,diagnosticCandidates:[],diagnosticJob:null,diagnosticSeenId:"",diagnosticRestored:false,diagnosticError:"",diagnosticLoading:false,subscriptionEdit:null,subscriptionDelete:null};
   const extraReads=new Map();
   const policySelectSignatures=new Map();
@@ -330,6 +335,29 @@ const HiddifyPolicies=(()=>{
   const available=()=>fresh&&compatible()&&snapshot?.activation_supported===true&&snapshot?.network_api_available===true;
   const message=error=>String(error?.message||"Unable to complete the operation.").replace(/https?:\/\/[^\s<>]+/gi,"[address hidden]");
   const identified=row=>typeof row?.connection_id==="string"&&/^[a-f0-9]{32}$/.test(row.connection_id);
+  const targetPending=row=>!!connectionPending[row?.connection_id||"create"];
+  const targetJob=row=>selectionMatches(connectionJob,row)&&selectionActive(connectionJob)?connectionJob:null;
+  function adoptSelection(job){
+    if(job&&job.job_id===connectionJob?.job_id&&((!selectionActive(connectionJob)&&selectionActive(job))||(connectionJob.state==="cancelling"&&["queued","running"].includes(job.state))))return;
+    connectionJob=job||null;
+  }
+  async function connectionAction(key,label,path,payload,onSuccess,enqueue=false){
+    if(busy||connectionPending[key])return;
+    const body=enqueue?{...payload,request_id:actionId()}:payload;
+    connectionPending[key]={label,name:payload.name,request_id:body.request_id};feedback("error","");feedback("notice","");render();
+    try{
+      checkAPI(path);if(!csrf)throw Error("Your UniFi session has expired. Refresh the page.");
+      const result=await request(path,body,new AbortController(),30000);
+      if(result?.operation){jobEpoch++;adoptSelection(result.operation)}
+      else if(path==="connections/operation/cancel"){jobEpoch++;adoptSelection(result)}
+      onSuccess?.(result);
+    }catch(error){if(active)feedback("error",message(error))}
+    finally{delete connectionPending[key];if(active){render();if(reading){reading.abort();reading=null}await load(true)}}
+  }
+  async function cancelSelection(selectedJob){
+    const job=connectionJob;if(!job||job.job_id!==selectedJob.job_id||!selectionActive(job)||job.cancellable!==true)return;
+    await connectionAction("job:"+job.job_id,"Cancelling server selection…","connections/operation/cancel",{job_id:job.job_id});
+  }
   const text=(id,value)=>{$(id).textContent=String(value??"—")};
   const feedback=(id,value)=>{$(id).hidden=!value;$(id).textContent=value||""};
   const node=(tag,value,className)=>{const item=document.createElement(tag);if(value!=null)item.textContent=String(value);if(className)item.className=className;return item};
@@ -362,7 +390,7 @@ const HiddifyPolicies=(()=>{
   }
   function checkAPI(path){
     if(!fresh||!compatible())throw Error("Refresh Hiddify after completing the application update before making changes.");
-    if(path.startsWith("connections/")&&!available())throw Error("UniFi connection management is unavailable. Refresh the connection status and try again.");
+    if(path.startsWith("connections/")&&!path.startsWith("connections/operation/")&&!available())throw Error("UniFi connection management is unavailable. Refresh the connection status and try again.");
   }
   function changeExtra(patch){extra={...extra,...patch};if(active){renderExtras();controls()}}
   function cancelExtra(key){extraReads.get(key)?.abort();extraReads.delete(key)}
@@ -545,11 +573,11 @@ const HiddifyPolicies=(()=>{
   }
   async function load(force=false){
     if(!active||reading||busy&&!force)return;
-    const controller=new AbortController();reading=controller;
+    const controller=new AbortController(),epoch=jobEpoch;reading=controller;
     try{
       const result=await request("state",undefined,controller,10000);
       if(reading!==controller)return;
-      const previousSite=snapshot?.site;snapshot=result;fresh=true;feedback("read-error","");
+      const previousSite=snapshot?.site;snapshot=result;fresh=true;feedback("read-error","");if(epoch===jobEpoch)adoptSelection(result.connection_operation);
       if(previousSite!==result.site&&policyContext){disposePolicies();policy=policyEmpty("");if(currentTab==="policies")loadPolicies()}
       render();pollExtras();
     }catch(error){if(active&&reading===controller){fresh=false;feedback("read-error","Unable to refresh connection status. Check your UniFi session and refresh.");render()}}
@@ -568,23 +596,33 @@ const HiddifyPolicies=(()=>{
     for(const [name,value] of items)list.append(node("dt",name),node("dd",value??"—"));
     return list;
   }
+  function selectionView(job){
+    const section=node("section",null,"selection-progress");section.dataset.operation=job.job_id;section.setAttribute("aria-label","Server selection");section.setAttribute("aria-live","polite");
+    section.append(node("strong",selectionTitle(job)));if(job.message)section.append(node("p",message({message:job.message}),job.state==="failed"?"alert":"muted"));
+    if(Number.isInteger(job.total)&&job.total>0)section.append(node("p",Math.max(0,Math.min(job.total,job.tested||0))+" of "+job.total+" servers checked · "+Math.max(0,job.healthy||0)+" healthy","muted"));
+    if(selectionActive(job)&&job.cancellable===true)section.append(button("Cancel selection",()=>cancelSelection(job),!fresh||!compatible()||!!connectionPending["job:"+job.job_id]));
+    return section;
+  }
   function renderCards(){
     const container=$("connection-cards"),focused=document.activeElement?.id;
     container.replaceChildren();
+    if(connectionJob&&!rows().some(row=>selectionMatches(connectionJob,row))){const card=node("article",null,"card");card.append(node("h2",connectionJob.name||"New connection"),selectionView(connectionJob));container.append(card)}
     for(const row of rows()){
       const card=node("article",null,"card");card.dataset.connection=String(row.slot);
       const head=node("div",null,"card-head");head.append(node("h2",row.name),node("span",fresh?STATES[row.state]||"Unavailable":"Unavailable","status "+(fresh?row.state:"unavailable")));
       card.append(head,facts([["Server",row.endpoint_name||"Unavailable"],["Subscription",displaySubscription(subscriptions().find(item=>item.alias===row.alias)||{alias:row.alias})],["Selection",row.selection_mode==="automatic"?"Automatic"+(row.failover_state&&row.failover_state!=="idle"?" · "+row.failover_state:""):"Manual"],
         ["Public IP",fresh&&["online","failover"].includes(row.state)?row.public_ip||"—":"—"],["Latency",fresh&&["online","failover"].includes(row.state)&&Number.isFinite(row.latency_ms)?row.latency_ms+" ms":"—"]]));
       if(row.message)card.append(node("p",message({message:row.message}),"muted"));
-      const actions=node("div",null,"actions"),pending=["creating","deleting"].includes(row.state),prefix="connection-"+row.slot+"-";
-      actions.append(button(row.enabled?"Stop":"Connect",()=>toggle(row),!available()||!identified(row)||pending||!row.network_id,!row.enabled,prefix+"toggle"),
-        button("Edit",()=>open(row),!available()||!identified(row)||pending,false,prefix+"edit"),
+      if(selectionMatches(connectionJob,row))card.append(selectionView(connectionJob));
+      if(connectionPending[row.connection_id])card.append(node("p",connectionPending[row.connection_id].label,"muted"));
+      const actions=node("div",null,"actions"),pending=["creating","deleting"].includes(row.state),prefix="connection-"+row.slot+"-",job=targetJob(row);
+      actions.append(button(row.enabled||job?"Stop":"Connect",()=>toggle(row),!available()||!identified(row)||targetPending(row)||(job?job.cancellable!==true:pending||!row.network_id),!row.enabled&&!job,prefix+"toggle"),
+        button("Edit",()=>open(row),!available()||!identified(row)||pending||targetPending(row)||!!job,false,prefix+"edit"),
         button("Policies ("+(row.policies_available===false?"?":row.policies?.length||0)+")",()=>{changePolicies({source:row.network_id||"",search:"",preview:null,confirm:null});tab("policies")},false,false,prefix+"policies"),
-        button("Delete",()=>{deletion={slot:row.slot,connection_id:row.connection_id,name:row.name};feedback("error","");renderDelete()},!available()||!identified(row),false,prefix+"delete"));
+        button("Delete",()=>{deletion={slot:row.slot,connection_id:row.connection_id,name:row.name};feedback("error","");renderDelete()},!available()||!identified(row)||targetPending(row)||!!job,false,prefix+"delete"));
       card.append(actions);container.append(card);
     }
-    $("connections-empty").hidden=rows().length!==0;
+    $("connections-empty").hidden=rows().length!==0||!!connectionJob;
     text("empty-action",subscriptions().length?"Choose a server":"Add a subscription");
     if(focused?.startsWith("connection-")&&focused!=="connection-name"&&document.activeElement?.id!==focused)$(focused)?.focus({preventScroll:true});
   }
@@ -663,18 +701,18 @@ const HiddifyPolicies=(()=>{
   function formReady(){
     const endpoint=$("connection-endpoint").value,enabled=$("connection-enabled").checked;
     const count=form?.poolAll?endpoints.filter(compatibleEndpoint).length:form?.candidate_ids.length||0;
-    return form&&editValid()&&$("connection-name").value.trim()&&$("connection-subscription").value===endpointsAlias&&!endpointBusy&&(form.selection_mode!=="automatic"||count>0&&count<=100)&&(form.selection_mode==="automatic"&&enabled||endpoints.some(item=>item.id===endpoint&&compatibleEndpoint(item)))&&(form.selection_mode!=="automatic"||form.poolAll||form.candidate_ids.length>0&&form.candidate_ids.every(id=>endpoints.some(item=>item.id===id&&compatibleEndpoint(item))))&&(form.selection_mode!=="automatic"||enabled||form.poolAll||form.candidate_ids.includes(endpoint));
+    return form&&!targetPending(form)&&!targetJob(form)&&editValid()&&$("connection-name").value.trim()&&$("connection-subscription").value===endpointsAlias&&!endpointBusy&&(form.selection_mode!=="automatic"||count>0&&count<=100)&&(form.selection_mode==="automatic"&&enabled||endpoints.some(item=>item.id===endpoint&&compatibleEndpoint(item)))&&(form.selection_mode!=="automatic"||form.poolAll||form.candidate_ids.length>0&&form.candidate_ids.every(id=>endpoints.some(item=>item.id===id&&compatibleEndpoint(item))))&&(form.selection_mode!=="automatic"||enabled||form.poolAll||form.candidate_ids.includes(endpoint));
   }
   function renderConnectionPool(){
-    const automatic=form?.selection_mode==="automatic";
-    $("connection-mode").value=form?.selection_mode||"manual";$("connection-mode").disabled=!!busy;
+    const automatic=form?.selection_mode==="automatic",formBusy=!!busy||targetPending(form)||!!targetJob(form);
+    $("connection-mode").value=form?.selection_mode||"manual";$("connection-mode").disabled=formBusy;
     $("connection-auto-note").hidden=!automatic;$("connection-server-field").hidden=automatic&&$("connection-enabled").checked;text("connection-server-label",automatic?"Initial server":"Server");
     feedback("connection-pool-limit",automatic&&(form.poolAll?endpoints.filter(compatibleEndpoint).length:form.candidate_ids.length)>100?"Select up to 100 compatible servers in the server pool.":"");
-    $("connection-pool").hidden=!automatic;$("connection-pool-all").checked=form?.poolAll!==false;$("connection-pool-all").disabled=!!busy||endpointBusy;
+    $("connection-pool").hidden=!automatic;$("connection-pool-all").checked=form?.poolAll!==false;$("connection-pool-all").disabled=formBusy||endpointBusy;
     text("connection-pool-summary","Server pool · "+(form?.poolAll?"All compatible servers":(form?.candidate_ids.length||0)+" selected"));
     const container=$("connection-pool-options");container.replaceChildren();if(!form)return;
     for(const endpoint of endpoints){
-      const label=node("label"),check=node("input");check.type="checkbox";check.setAttribute("aria-label","Use "+endpoint.name);check.checked=compatibleEndpoint(endpoint)&&(form.poolAll||form.candidate_ids.includes(endpoint.id));check.disabled=!!busy||!compatibleEndpoint(endpoint);
+      const label=node("label"),check=node("input");check.type="checkbox";check.setAttribute("aria-label","Use "+endpoint.name);check.checked=compatibleEndpoint(endpoint)&&(form.poolAll||form.candidate_ids.includes(endpoint.id));check.disabled=formBusy||!compatibleEndpoint(endpoint);
       check.addEventListener("change",()=>{const list=form.poolAll?endpoints.filter(compatibleEndpoint).map(item=>item.id):form.candidate_ids;form.poolAll=false;form.candidate_ids=check.checked?[...new Set([...list,endpoint.id])]:list.filter(id=>id!==endpoint.id);controls()});label.append(check,node("span",endpoint.name),node("small",compatibleEndpoint(endpoint)?endpoint.protocol:"Unsupported"));container.append(label);
     }
   }
@@ -683,8 +721,10 @@ const HiddifyPolicies=(()=>{
     $("add-connection").disabled=!!busy||!available();$("empty-action").disabled=!!busy||!fresh||!compatible();
     $("editor-subscription-hint").hidden=subscriptions().length!==0;$("editor-add-subscription").disabled=!!busy;
     $("connection-save").disabled=!!busy||!available()||!formReady();renderConnectionPool();
-    for(const id of ["connection-name","connection-subscription","connection-enabled","editor-close","editor-cancel","delete-cancel"]){$(id).disabled=!!busy}
-    $("connection-endpoint").disabled=!!busy||endpointBusy||!$("connection-subscription").value;
+    for(const id of ["connection-name","connection-subscription","connection-enabled"]){$(id).disabled=!!busy||targetPending(form)||!!targetJob(form)}
+    for(const id of ["editor-close","editor-cancel"]){$(id).disabled=!!busy||targetPending(form)}$("delete-cancel").disabled=!!busy;
+    $("connection-endpoint").disabled=!!busy||targetPending(form)||!!targetJob(form)||endpointBusy||!$("connection-subscription").value;
+    feedback("connection-submit-status",targetPending(form)?"Requesting server selection…":targetJob(form)?"Server selection is running for this connection.":"");
     $("subscription-add").disabled=!!busy||!fresh||!compatible()||!$("subscription-alias").value.trim()||!$("subscription-url").value.trim();
     $("subscription-alias").disabled=!!busy;$("subscription-url").disabled=!!busy;
     feedback("editor-warning",form&&!editValid()?"This native connection is no longer available. Close the editor and refresh.":"");
@@ -694,7 +734,7 @@ const HiddifyPolicies=(()=>{
     text("delete-heading","Delete "+deletion.name+"?");
     const row=rows().find(item=>item.slot===deletion.slot&&identified(item)&&item.connection_id===deletion.connection_id);
     feedback("delete-reason",!row?"The connection changed. Close this confirmation and review the current list.":row.policies_available===false?"Policy assignments are unavailable. Refresh before deleting this connection.":row.policies?.length?"Reassign or remove its UniFi policies before deleting this connection.":"");
-    $("delete-confirm").disabled=!!busy||!available()||!row||row.policies_available===false||!!row.policies?.length;
+    $("delete-confirm").disabled=!!busy||!available()||!row||targetPending(row)||!!targetJob(row)||row.policies_available===false||!!row.policies?.length;
   }
   function renderHistory(){
     $("history-1h").setAttribute("aria-pressed",String(extra.hours===1));$("history-24h").setAttribute("aria-pressed",String(extra.hours===24));
@@ -762,6 +802,7 @@ const HiddifyPolicies=(()=>{
   function render(){
     $("version-warning").hidden=!snapshot||compatible();
     text("panel-status",fresh?"Status current":"Status unavailable");
+    feedback("connection-operation-error",snapshot?.connection_operation_error?message({message:snapshot.connection_operation_error}):"");
     renderCards();renderSubscriptions();renderPolicies();renderDelete();renderExtras();controls();
     text("diagnostic-ui",UI_VERSION);text("diagnostic-backend",snapshot?.version);
     text("diagnostic-api",snapshot?.network_api_available?"Available":"Unavailable");
@@ -782,6 +823,7 @@ const HiddifyPolicies=(()=>{
     finally{if(active&&seq===endpointSeq){endpointBusy=false;controls()}}
   }
   function open(row=null){
+    if(targetPending(row)||row&&targetJob(row))return;editorSeq++;
     form=row?{slot:row.slot,connection_id:row.connection_id,nameEdited:true,selection_mode:row.selection_mode||"manual",candidate_ids:row.candidate_ids||[],poolAll:!row.candidate_ids?.length}:{slot:null,nameEdited:false,selection_mode:"manual",candidate_ids:[],poolAll:true};deletion=null;tab("connections");
     feedback("error","");feedback("notice","");$("connection-editor").hidden=false;$("connection-layout").classList.toggle("editing",true);
     text("editor-heading",row?"Edit connection":"Add connection");text("connection-save",row?"Save changes":"Create connection");
@@ -789,12 +831,18 @@ const HiddifyPolicies=(()=>{
     select("connection-subscription",subscriptions().map(item=>({value:item.alias,label:displaySubscription(item)})),"Select a subscription",row?.alias||"",row?"Saved subscription unavailable":"");
     loadEndpoints(row?.alias||"",row?.endpoint_id||"");renderDelete();controls();
   }
-  function close(){form=null;endpointSeq++;endpointRead?.abort();endpointBusy=false;$("connection-editor").hidden=true;$("connection-layout").classList.toggle("editing",false);controls()}
+  function close(){editorSeq++;form=null;endpointSeq++;endpointRead?.abort();endpointBusy=false;$("connection-editor").hidden=true;$("connection-layout").classList.toggle("editing",false);controls()}
   async function save(event){
     event.preventDefault();
     const payload={name:$("connection-name").value.trim(),alias:$("connection-subscription").value,endpoint_id:$("connection-endpoint").value,enabled:$("connection-enabled").checked,selection_mode:form?.selection_mode||"manual",candidate_ids:form?.selection_mode==="automatic"&&!form.poolAll?form.candidate_ids:[]};
     if(!formReady()){feedback("error","Enter a connection name and choose a compatible server or an automatic server pool.");return}
     if(form.slot!=null){payload.slot=form.slot;payload.connection_id=form.connection_id}
+    if(payload.selection_mode==="automatic"&&payload.enabled){
+      const editor=editorSeq;
+      await connectionAction(payload.connection_id||"create","Requesting server selection…",payload.slot==null?"connections/create":"connections/update",payload,result=>{
+        if(editorSeq===editor)close();if(!result?.operation)feedback("notice","Connection changes saved. Status will update as they are applied.");
+      },true);return;
+    }
     await operation(payload.slot==null?"Creating connection…":"Saving connection…",async()=>{
       await post(payload.slot==null?"connections/create":"connections/update",payload);close();
       feedback("notice",payload.slot==null?"Connection saved. Its native profile and status update here. Choose a UniFi policy after creation.":"Connection changes saved. Status will update as they are applied.");
@@ -803,6 +851,13 @@ const HiddifyPolicies=(()=>{
   async function toggle(selected){
     const row=rows().find(item=>item.slot===selected.slot&&identified(item)&&item.connection_id===selected.connection_id);
     if(!row){feedback("error","The connection changed. Refresh and review its status.");return}
+    const job=targetJob(row),enabled=job?false:!row.enabled;
+    if(targetPending(row)||job&&job.cancellable!==true)return;
+    if(job||row.selection_mode==="automatic"){
+      await connectionAction(row.connection_id,enabled?"Requesting server selection…":"Stopping connection…","connections/enable",{slot:row.slot,connection_id:row.connection_id,enabled},result=>{
+        if(!result?.operation)feedback("notice","Stop requested. UniFi policies retain their configured Kill Switch behavior.");
+      },enabled);return;
+    }
     await operation(row.enabled?"Stopping "+row.name+"…":"Connecting "+row.name+"…",async()=>{
       await post("connections/enable",{slot:row.slot,connection_id:row.connection_id,enabled:!row.enabled});
       feedback("notice",row.enabled?"Stop requested. UniFi policies retain their configured Kill Switch behavior.":"Connection requested. Status will update after the server is checked.");
@@ -811,6 +866,7 @@ const HiddifyPolicies=(()=>{
   async function remove(){
     const row=rows().find(item=>item.slot===deletion?.slot&&identified(item)&&item.connection_id===deletion?.connection_id);
     if(!row){feedback("error","The connection changed. Review it before deleting.");return}
+    if(targetPending(row)||targetJob(row)){feedback("error","Finish or cancel this connection's server selection before deleting it.");return}
     if(row.policies_available===false){feedback("error","Policy assignments are unavailable. Refresh before deleting this connection.");return}
     if(row.policies?.length){feedback("error","Reassign or remove this connection's UniFi policies before deleting it.");return}
     await operation("Deleting "+row.name+"…",async()=>{

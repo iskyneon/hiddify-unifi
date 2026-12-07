@@ -281,10 +281,14 @@ const HiddifyPolicies=(()=>{
 })();
 // HIDDIFY_POLICIES_CORE_END
 const API="/proxy/network/hiddify-native/api/";
-const UI_VERSION="0.3.1b";
+const UI_VERSION="0.3.2b";
 const STATES={disabled:"Stopped",stopped:"Stopped",connecting:"Connecting…",online:"Online",failover:"Failover",offline:"Offline",error:"Error",unavailable:"Unavailable",unbound:"Profile missing",creating:"Creating…",deleting:"Deleting…",conflict:"Needs attention"};
 const HISTORY_STATES={online:"Online",failover:"Failover",offline:"Offline",disabled:"Disabled",unknown:"No data"};
 const JOB_ACTIVE=["queued","running","cancelling"];
+const selectionActive=job=>JOB_ACTIVE.includes(job?.state);
+const selectionMatches=(job,row)=>!!row?.connection_id&&(job?.connection_id||job?.result?.connection_id)===row.connection_id;
+const selectionTitle=job=>({completed:"Server selection completed",cancelled:"Server selection cancelled",failed:"Server selection failed",cancelling:"Cancelling server selection…"}[job?.state]||({queued:"Waiting to select a server…",selecting:"Selecting a server…",applying:"Applying connection…"}[job?.phase])||"Preparing server selection…");
+const actionId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,"0")).join("");
 const compatibleEndpoint=endpoint=>endpoint?.compatible!==false;
 const displaySubscription=item=>item.name||item.alias;
 const timeText=stamp=>Number.isFinite(stamp)?new Date(stamp*1000).toLocaleString():"—";
@@ -346,15 +350,17 @@ const CSS=`
 [data-hid-panel] .hid-alert{color:#d34b4b;overflow-wrap:anywhere;margin:12px 0}[data-hid-panel] .hid-feedback{font-size:12px;margin:12px 0;overflow-wrap:anywhere}[data-hid-panel] .hid-empty{text-align:center;padding:35px 20px;border:1px dashed var(--desktop-color-neutral-04,#dce1e6);border-radius:6px}
 [data-hid-panel] .hid-table{width:100%;border-collapse:collapse;font:inherit}[data-hid-panel] .hid-table th{text-align:left;font-size:12px;font-weight:500;opacity:.65;padding:0 8px 10px}[data-hid-panel] .hid-table td{padding:10px 8px;border-top:1px solid var(--desktop-color-neutral-04,#dce1e6);overflow-wrap:anywhere}[data-hid-panel] .hid-stack{display:grid;gap:16px;max-width:980px}[data-hid-panel] .hid-policy{margin:10px 0;padding-top:10px;border-top:1px solid var(--desktop-color-neutral-04,#dce1e6)}[data-hid-panel] a{color:var(--desktop-color-ublue-06,#006fff)}
 [data-hid-panel] .hid-policy-workspace{max-width:1120px;gap:12px}[data-hid-panel] .hid-policy-tools{display:flex;align-items:end;gap:12px;flex-wrap:wrap}[data-hid-panel] .hid-policy-tools>.hid-field{flex:1;min-width:170px;margin:0}[data-hid-panel] .hid-policy-tools>button{margin-bottom:1px}[data-hid-panel] .hid-policy-tools input[type=text]{font:inherit;width:100%;min-height:34px;padding:6px;border:1px solid var(--desktop-color-neutral-05,#cfd5dc);border-radius:5px;color:inherit;background:transparent}[data-hid-panel] .hid-table-scroll{overflow:auto}[data-hid-panel] .hid-policy-table td{vertical-align:top}[data-hid-panel] .hid-policy-table th:first-child,[data-hid-panel] .hid-policy-table td:first-child{padding-left:0;width:28px}[data-hid-panel] .hid-policy-table small{display:block;font-size:11px;opacity:.65;margin-top:3px;max-width:340px}[data-hid-panel] .hid-policy-table td:nth-last-child(-n+2){white-space:nowrap}[data-hid-panel] .hid-policy-workspace .hid-actions{margin-top:16px}[data-hid-panel] .hid-policy-workspace>.hid-note,[data-hid-panel] .hid-policy-workspace>.hid-alert,[data-hid-panel] .hid-policy-workspace>.hid-feedback{margin:0}[data-hid-panel] .hid-policy-confirm{border-top:1px solid var(--desktop-color-neutral-04,#dce1e6);padding-top:16px;margin-top:16px}[data-hid-panel] .hid-policy-journal{padding-left:20px;font-size:12px}[data-hid-panel] .hid-policy-journal li{padding:4px 0;overflow-wrap:anywhere}
-[data-hid-panel] .hid-cards{grid-template-columns:1fr}[data-hid-panel] .hid-beta{font-size:10px;font-weight:500;vertical-align:middle;border:1px solid var(--desktop-color-neutral-04,#dce1e6);padding:1px 5px;border-radius:4px;opacity:.65;margin-left:5px}[data-hid-panel] .hid-gear{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--desktop-color-neutral-04,#dce1e6);border-radius:5px;background:none;color:inherit;font-size:17px;cursor:pointer}[data-hid-panel] .hid-gear[aria-pressed=true]{color:var(--desktop-color-ublue-06,#006fff);border-color:currentColor}[data-hid-panel] .hid-pool{font-size:12px;margin:6px 0 14px}[data-hid-panel] .hid-pool summary{opacity:.7;cursor:pointer}[data-hid-panel] .hid-pool-options{display:grid;gap:7px;max-height:210px;overflow:auto}[data-hid-panel] .hid-pool-options label{display:flex;align-items:start;gap:7px}[data-hid-panel] .hid-pool-options small{opacity:.65;margin-left:4px}[data-hid-panel] .hid-settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px}[data-hid-panel] .hid-events{list-style:none;padding:0;margin:0}[data-hid-panel] .hid-events li{display:grid;grid-template-columns:155px 1fr;gap:15px;padding:12px 0;border-top:1px solid var(--desktop-color-neutral-04,#dce1e6)}[data-hid-panel] .hid-events time{font-size:12px;opacity:.65}[data-hid-panel] .hid-events p{font-size:12px;margin:3px 0}[data-hid-panel] .hid-status.failover:before{background:#268aff}[data-hid-panel] .hid-history{margin-top:8px;max-width:1120px}[data-hid-panel] .hid-range{display:flex;gap:5px}[data-hid-panel] .hid-range button{border:0;background:none;color:inherit;opacity:.65;font:inherit;font-size:12px;padding:4px 7px;border-radius:3px;cursor:pointer}[data-hid-panel] .hid-range button[aria-pressed=true]{opacity:1;color:var(--desktop-color-ublue-06,#006fff);background:rgba(0,111,255,.07)}[data-hid-panel] .hid-history-axis{display:flex;justify-content:space-between;font-size:10px;opacity:.6;margin:12px 0 9px}[data-hid-panel] .hid-history-row{margin:12px 0}[data-hid-panel] .hid-history-row-head{display:flex;justify-content:space-between;gap:10px;font-size:12px;margin-bottom:5px}[data-hid-panel] .hid-history-track{height:7px;display:flex;background:#b6bcc4;overflow:hidden;border-radius:2px}[data-hid-panel] .hid-history-track>span{display:block;min-width:0;height:100%}[data-hid-panel] .hid-history-track>.online{background:#35bf69}[data-hid-panel] .hid-history-track>.failover{background:#268aff}[data-hid-panel] .hid-history-track>.offline{background:#e04c54}[data-hid-panel] .hid-history-track>.disabled{background:#e0e3e7}[data-hid-panel] .hid-history-track>.unknown{background:#b6bcc4}[data-hid-panel] .hid-history-legend{display:flex;gap:13px;flex-wrap:wrap;margin-top:14px;font-size:10px;opacity:.65}[data-hid-panel] .hid-history-legend span:before{content:"";display:inline-block;width:6px;height:6px;border-radius:1px;margin-right:4px;background:#b6bcc4}[data-hid-panel] .hid-history-legend .online:before{background:#35bf69}[data-hid-panel] .hid-history-legend .failover:before{background:#268aff}[data-hid-panel] .hid-history-legend .offline:before{background:#e04c54}[data-hid-panel] .hid-history-legend .disabled:before{background:#e0e3e7}
+[data-hid-panel] .hid-selection{border-top:1px solid var(--desktop-color-neutral-04,#dce1e6);padding-top:12px;margin-top:12px}[data-hid-panel] .hid-selection strong{font-size:12px}[data-hid-panel] .hid-cards{grid-template-columns:1fr}[data-hid-panel] .hid-beta{font-size:10px;font-weight:500;vertical-align:middle;border:1px solid var(--desktop-color-neutral-04,#dce1e6);padding:1px 5px;border-radius:4px;opacity:.65;margin-left:5px}[data-hid-panel] .hid-gear{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--desktop-color-neutral-04,#dce1e6);border-radius:5px;background:none;color:inherit;font-size:17px;cursor:pointer}[data-hid-panel] .hid-gear[aria-pressed=true]{color:var(--desktop-color-ublue-06,#006fff);border-color:currentColor}[data-hid-panel] .hid-pool{font-size:12px;margin:6px 0 14px}[data-hid-panel] .hid-pool summary{opacity:.7;cursor:pointer}[data-hid-panel] .hid-pool-options{display:grid;gap:7px;max-height:210px;overflow:auto}[data-hid-panel] .hid-pool-options label{display:flex;align-items:start;gap:7px}[data-hid-panel] .hid-pool-options small{opacity:.65;margin-left:4px}[data-hid-panel] .hid-settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px}[data-hid-panel] .hid-events{list-style:none;padding:0;margin:0}[data-hid-panel] .hid-events li{display:grid;grid-template-columns:155px 1fr;gap:15px;padding:12px 0;border-top:1px solid var(--desktop-color-neutral-04,#dce1e6)}[data-hid-panel] .hid-events time{font-size:12px;opacity:.65}[data-hid-panel] .hid-events p{font-size:12px;margin:3px 0}[data-hid-panel] .hid-status.failover:before{background:#268aff}[data-hid-panel] .hid-history{margin-top:8px;max-width:1120px}[data-hid-panel] .hid-range{display:flex;gap:5px}[data-hid-panel] .hid-range button{border:0;background:none;color:inherit;opacity:.65;font:inherit;font-size:12px;padding:4px 7px;border-radius:3px;cursor:pointer}[data-hid-panel] .hid-range button[aria-pressed=true]{opacity:1;color:var(--desktop-color-ublue-06,#006fff);background:rgba(0,111,255,.07)}[data-hid-panel] .hid-history-axis{display:flex;justify-content:space-between;font-size:10px;opacity:.6;margin:12px 0 9px}[data-hid-panel] .hid-history-row{margin:12px 0}[data-hid-panel] .hid-history-row-head{display:flex;justify-content:space-between;gap:10px;font-size:12px;margin-bottom:5px}[data-hid-panel] .hid-history-track{height:7px;display:flex;background:#b6bcc4;overflow:hidden;border-radius:2px}[data-hid-panel] .hid-history-track>span{display:block;min-width:0;height:100%}[data-hid-panel] .hid-history-track>.online{background:#35bf69}[data-hid-panel] .hid-history-track>.failover{background:#268aff}[data-hid-panel] .hid-history-track>.offline{background:#e04c54}[data-hid-panel] .hid-history-track>.disabled{background:#e0e3e7}[data-hid-panel] .hid-history-track>.unknown{background:#b6bcc4}[data-hid-panel] .hid-history-legend{display:flex;gap:13px;flex-wrap:wrap;margin-top:14px;font-size:10px;opacity:.65}[data-hid-panel] .hid-history-legend span:before{content:"";display:inline-block;width:6px;height:6px;border-radius:1px;margin-right:4px;background:#b6bcc4}[data-hid-panel] .hid-history-legend .online:before{background:#35bf69}[data-hid-panel] .hid-history-legend .failover:before{background:#268aff}[data-hid-panel] .hid-history-legend .offline:before{background:#e04c54}[data-hid-panel] .hid-history-legend .disabled:before{background:#e0e3e7}
 @media(max-width:600px){[data-hid-panel] .hid-settings-grid{grid-template-columns:1fr}[data-hid-panel] .hid-events li{grid-template-columns:1fr;gap:4px}[data-hid-panel] .hid-history-axis span:nth-child(even){display:none}}
-@media(max-width:850px){[data-hid-panel]{padding:12px}[data-hid-panel] .hid-grid.editing{grid-template-columns:1fr}[data-hid-panel] .hid-editor{grid-row:1}[data-hid-panel] .hid-cards{grid-template-columns:1fr}}
+@media(max-width:850px){[data-hid-panel]{padding:12px}[data-hid-panel] .hid-grid.editing{grid-template-columns:1fr}[data-hid-panel] .hid-editor{grid-row:1}[data-hid-panel] .hid-selection{border-top:1px solid var(--desktop-color-neutral-04,#dce1e6);padding-top:12px;margin-top:12px}[data-hid-panel] .hid-selection strong{font-size:12px}[data-hid-panel] .hid-cards{grid-template-columns:1fr}}
 `;
 function Panel(){
  const [tab,setTab]=React.useState("connections"),[data,setData]=React.useState(null),[fresh,setFresh]=React.useState(false);
  const [error,setError]=React.useState(""),[readError,setReadError]=React.useState(""),[notice,setNotice]=React.useState(""),[busy,setBusy]=React.useState("");
  const [form,setForm]=React.useState(null),[endpoints,setEndpoints]=React.useState([]),[endpointBusy,setEndpointBusy]=React.useState(false);
  const [deletion,setDeletion]=React.useState(null),[policy,setPolicy]=React.useState(()=>policyEmpty(""));
+ const [connectionJob,setConnectionJob]=React.useState(null),[connectionPending,setConnectionPending]=React.useState({});
+ const jobState=React.useRef(null),jobEpoch=React.useRef(0),pendingState=React.useRef({}),editorSeq=React.useRef(0);
  const [alias,setAlias]=React.useState(""),[url,setUrl]=React.useState("");
  const [extra,setExtra]=React.useState({history:null,hours:24,historyError:"",events:[],eventsError:"",eventsLoaded:false,settings:null,settingsDraft:null,settingsError:"",settingsLoading:false,diagnosticAlias:"",diagnosticEndpoints:[],diagnosticAll:true,diagnosticCandidates:[],diagnosticJob:null,diagnosticSeenId:"",diagnosticRestored:false,diagnosticError:"",diagnosticLoading:false,subscriptionEdit:null,subscriptionDelete:null});
  const extraState=React.useRef(extra),extraReads=React.useRef(new Map()),tabState=React.useRef("connections");
@@ -373,6 +379,32 @@ function Panel(){
  const options=(items,placeholder)=>[h("option",{value:"",key:"empty"},placeholder),...items.map(item=>h("option",{key:item.value,value:item.value},item.label))];
  const details=items=>h("dl",{className:"hid-info"},...items.flatMap(([label,value])=>[h("dt",{key:label+"a"},label),h("dd",{key:label+"b"},value??"—")]));
  const rowState=row=>fresh?(STATES[row.state]||"Unavailable"):"Unavailable";
+ const targetPending=row=>!!pendingState.current[row?.connection_id||"create"];
+ const targetJob=row=>selectionMatches(jobState.current,row)&&selectionActive(jobState.current)?jobState.current:null;
+ function adoptSelection(job){
+  const previous=jobState.current;
+  if(job&&job.job_id===previous?.job_id&&((!selectionActive(previous)&&selectionActive(job))||(previous.state==="cancelling"&&["queued","running"].includes(job.state))))return;
+  jobState.current=job||null;setConnectionJob(job||null);
+ }
+ function changePending(key,value){const next={...pendingState.current};if(value)next[key]=value;else delete next[key];pendingState.current=next;if(mounted.current)setConnectionPending(next)}
+ async function connectionAction(key,label,path,payload,onSuccess,enqueue=false){
+  if(locked.current||pendingState.current[key])return;
+  const body=enqueue?{...payload,request_id:actionId()}:payload;
+  changePending(key,{label,name:payload.name,request_id:body.request_id});setError("");setNotice("");
+  try{
+   checkAPI(path);if(!csrf.current)throw Error("Your UniFi session has expired. Refresh the page.");
+   const result=await request(path,body,new AbortController(),30000);
+   if(result?.operation){jobEpoch.current++;adoptSelection(result.operation)}
+   else if(path==="connections/operation/cancel"){jobEpoch.current++;adoptSelection(result)}
+   onSuccess?.(result);
+  }catch(exc){if(mounted.current)setError(message(exc))}
+  finally{changePending(key,null);if(mounted.current){if(reads.current){reads.current.abort();reads.current=null}await refresh(true)}}
+ }
+ async function cancelSelection(selectedJob){
+  const job=jobState.current;
+  if(!job||job.job_id!==selectedJob.job_id||!selectionActive(job)||job.cancellable!==true)return;
+  await connectionAction("job:"+job.job_id,"Cancelling server selection…","connections/operation/cancel",{job_id:job.job_id});
+ }
  function changeExtra(patch){const next={...extraState.current,...patch};extraState.current=next;if(mounted.current)setExtra(next)}
  function cancelExtra(key){extraReads.current.get(key)?.abort();extraReads.current.delete(key)}
  async function extraRequest(key,path,payload,onSuccess,errorKey,replace=false){
@@ -553,7 +585,7 @@ function Panel(){
  function checkAPI(path){
   const current=apiState.current;
   if(!freshState.current||current?.version!==UI_VERSION||current?.mode!=="native-connections")throw Error("Refresh Hiddify after completing the application update before making changes.");
-  if(path.startsWith("connections/")&&(current.activation_supported!==true||current.network_api_available!==true))throw Error("UniFi connection management is unavailable. Refresh the connection status and try again.");
+  if(path.startsWith("connections/")&&!path.startsWith("connections/operation/")&&(current.activation_supported!==true||current.network_api_available!==true))throw Error("UniFi connection management is unavailable. Refresh the connection status and try again.");
  }
  async function request(path,payload,controller=new AbortController(),timeout=15000){
   controllers.current.add(controller);
@@ -575,11 +607,11 @@ function Panel(){
  }
  async function refresh(force=false){
   if(!mounted.current||reads.current||locked.current&&!force)return;
-  const controller=new AbortController();reads.current=controller;
+  const controller=new AbortController(),epoch=jobEpoch.current;reads.current=controller;
   try{
    const body=await request("state",undefined,controller,10000);
    if(reads.current!==controller)return;
-   apiState.current=body;freshState.current=true;setData(body);setFresh(true);setReadError("");pollExtras();
+   apiState.current=body;freshState.current=true;setData(body);setFresh(true);setReadError("");if(epoch===jobEpoch.current)adoptSelection(body.connection_operation);pollExtras();
   }catch(exc){if(mounted.current&&reads.current===controller){freshState.current=false;setFresh(false);setReadError("Unable to refresh connection status. Check your UniFi session and refresh.")}}
   finally{if(reads.current===controller)reads.current=null}
  }
@@ -602,21 +634,31 @@ function Panel(){
   finally{if(mounted.current&&seq===endpointSeq.current)setEndpointBusy(false)}
  }
  function open(row=null){
+  if(targetPending(row)||row&&targetJob(row))return;
+  editorSeq.current++;
   selectTab("connections");setError("");setNotice("");setDeletion(null);
   setForm(row?{slot:row.slot,connection_id:row.connection_id,name:row.name,nameEdited:true,alias:row.alias,endpoint_id:row.endpoint_id,enabled:row.enabled===true,selection_mode:row.selection_mode||"manual",candidate_ids:row.candidate_ids||[],poolAll:!row.candidate_ids?.length}:
    {slot:null,name:"",nameEdited:false,alias:"",endpoint_id:"",enabled:true,selection_mode:"manual",candidate_ids:[],poolAll:true});
   loadEndpoints(row?.alias||"");
  }
- function close(){endpointSeq.current++;endpointRead.current?.abort();setForm(null);setEndpointBusy(false)}
+ function close(){editorSeq.current++;endpointSeq.current++;endpointRead.current?.abort();setForm(null);setEndpointBusy(false)}
  function edit(key,value){setForm(current=>({...current,[key]:value,...(key==="name"?{nameEdited:true}:{})}));setError("")}
  function chooseServer(value){const endpoint=endpoints.find(item=>item.id===value);setForm(current=>({...current,endpoint_id:value,...(!current.nameEdited&&endpoint?{name:Array.from(endpoint.name).slice(0,64).join("")}:{})}));setError("")}
  function chooseSubscription(value){setForm(current=>({...current,alias:value,endpoint_id:"",candidate_ids:[],poolAll:true}));loadEndpoints(value)}
  function changeConnectionPool(id,checked){setForm(current=>{const list=current.poolAll?endpoints.filter(compatibleEndpoint).map(item=>item.id):current.candidate_ids;return {...current,poolAll:false,candidate_ids:checked?[...new Set([...list,id])]:list.filter(value=>value!==id)}})}
  async function save(){
+  if(targetPending(form)||targetJob(form))return;
   if(form?.slot!=null&&!apiState.current?.connections?.some(row=>row.slot===form.slot&&identified(row)&&row.connection_id===form.connection_id)){setError("The connection changed. Review it before saving.");return}
   if(!form||!formReady){setError("Enter a connection name and choose a compatible server or an automatic server pool.");return}
   const payload={name:form.name.trim(),alias:form.alias,endpoint_id:form.endpoint_id,enabled:form.enabled,selection_mode:form.selection_mode,candidate_ids:form.selection_mode==="automatic"&&!form.poolAll?form.candidate_ids:[]};
   if(form.slot!=null){payload.slot=form.slot;payload.connection_id=form.connection_id}
+  if(payload.selection_mode==="automatic"&&payload.enabled){
+   const editor=editorSeq.current;
+   await connectionAction(payload.connection_id||"create","Requesting server selection…",payload.slot==null?"connections/create":"connections/update",payload,result=>{
+    if(editorSeq.current===editor)close();
+    if(!result?.operation)setNotice("Connection changes saved. Status will update as they are applied.");
+   },true);return;
+  }
   await operation(form.slot==null?"Creating connection…":"Saving connection…",async()=>{
    await post(form.slot==null?"connections/create":"connections/update",payload);
    close();setNotice(payload.slot==null?"Connection saved. Its native profile and status update here. Choose a UniFi policy after creation.":"Connection changes saved. Status will update as they are applied.");
@@ -625,6 +667,13 @@ function Panel(){
  async function toggle(selected){
   const row=apiState.current?.connections?.find(item=>item.slot===selected.slot&&identified(item)&&item.connection_id===selected.connection_id);
   if(!row){setError("The connection changed. Refresh and review its status.");return}
+  const job=targetJob(row),enabled=job?false:!row.enabled;
+  if(targetPending(row)||job&&job.cancellable!==true)return;
+  if(job||row.selection_mode==="automatic"){
+   await connectionAction(row.connection_id,enabled?"Requesting server selection…":"Stopping connection…","connections/enable",{slot:row.slot,connection_id:row.connection_id,enabled},result=>{
+    if(!result?.operation)setNotice("Stop requested. UniFi policies retain their configured Kill Switch behavior.");
+   },enabled);return;
+  }
   await operation(row.enabled?"Stopping "+row.name+"…":"Connecting "+row.name+"…",async()=>{
    await post("connections/enable",{slot:row.slot,connection_id:row.connection_id,enabled:!row.enabled});
    setNotice(row.enabled?"Stop requested. UniFi policies retain their configured Kill Switch behavior.":"Connection requested. Status will update after the server is checked.");
@@ -633,6 +682,7 @@ function Panel(){
  async function remove(){
   const row=apiState.current?.connections?.find(item=>item.slot===deletion?.slot&&identified(item)&&item.connection_id===deletion?.connection_id);
   if(!row){setError("The connection changed. Review it before deleting.");return}
+  if(targetPending(row)||targetJob(row)){setError("Finish or cancel this connection's server selection before deleting it.");return}
   if(row.policies_available===false){setError("Policy assignments are unavailable. Refresh before deleting this connection.");return}
   if(row.policies?.length){setError("Reassign or remove this connection's UniFi policies before deleting it.");return}
   await operation("Deleting "+row.name+"…",async()=>{
@@ -656,41 +706,49 @@ function Panel(){
   target?.scrollIntoView?.({block:"nearest",behavior:"smooth"});
  },[tab,policy.preview,policy.confirm,policy.error,policy.feedback]);
  const poolSize=form?.poolAll?endpoints.filter(compatibleEndpoint).length:form?.candidate_ids.length||0;
- const formReady=form&&form.name.trim()&&form.alias&&editValid&&!endpointBusy&&(form.selection_mode!=="automatic"||poolSize>0&&poolSize<=100)&&(form.selection_mode==="automatic"&&form.enabled||endpoints.some(item=>item.id===form.endpoint_id&&compatibleEndpoint(item)))&&(form.selection_mode!=="automatic"||form.poolAll||form.candidate_ids.length>0&&form.candidate_ids.every(id=>endpoints.some(item=>item.id===id&&compatibleEndpoint(item))))&&(form.selection_mode!=="automatic"||form.enabled||form.poolAll||form.candidate_ids.includes(form.endpoint_id));
+ const formBusy=!!busy||targetPending(form)||!!targetJob(form);
+ const formReady=form&&!formBusy&&form.name.trim()&&form.alias&&editValid&&!endpointBusy&&(form.selection_mode!=="automatic"||poolSize>0&&poolSize<=100)&&(form.selection_mode==="automatic"&&form.enabled||endpoints.some(item=>item.id===form.endpoint_id&&compatibleEndpoint(item)))&&(form.selection_mode!=="automatic"||form.poolAll||form.candidate_ids.length>0&&form.candidate_ids.every(id=>endpoints.some(item=>item.id===id&&compatibleEndpoint(item))))&&(form.selection_mode!=="automatic"||form.enabled||form.poolAll||form.candidate_ids.includes(form.endpoint_id));
+ const selectionView=job=>h("section",{className:"hid-selection","data-operation":job.job_id,"aria-label":"Server selection","aria-live":"polite"},
+  h("strong",null,selectionTitle(job)),job.message&&h("p",{className:job.state==="failed"?"hid-alert":"hid-note"},message({message:job.message})),
+  Number.isInteger(job.total)&&job.total>0&&h("p",{className:"hid-note"},Math.max(0,Math.min(job.total,job.tested||0))+" of "+job.total+" servers checked · "+Math.max(0,job.healthy||0)+" healthy"),
+  selectionActive(job)&&job.cancellable===true&&btn("Cancel selection",()=>cancelSelection(job),false,!fresh||!compatible||!!connectionPending["job:"+job.job_id]));
  const editor=form&&h("aside",{className:"hid-editor","aria-label":form.slot==null?"Add connection":"Edit connection"},
-  h("div",{className:"hid-card-head"},h("h3",null,form.slot==null?"Add connection":"Edit connection"),btn("Close",close)),
+  h("div",{className:"hid-card-head"},h("h3",null,form.slot==null?"Add connection":"Edit connection"),btn("Close",close,false,!!busy||targetPending(form))),
+  targetPending(form)&&h("p",{className:"hid-note",role:"status"},"Requesting server selection…"),
   !editValid&&h("p",{className:"hid-alert"},"This native connection is no longer available. Close the editor and refresh."),
-  field("Connection name",h(Input,{"aria-label":"Connection name",value:form.name,maxLength:64,disabled:!!busy,onChange:event=>edit("name",event?.target?event.target.value:String(event))})),
-  field("Subscription",h("select",{value:form.alias,disabled:!!busy,onChange:event=>chooseSubscription(event.target.value)},options(subs.map(item=>({value:item.alias,label:displaySubscription(item)})),"Select a subscription"))),
-  field("Server selection",h("select",{value:form.selection_mode,disabled:!!busy,onChange:event=>edit("selection_mode",event.target.value)},h("option",{value:"manual"},"Manual"),h("option",{value:"automatic"},"Automatic"))),
+  field("Connection name",h(Input,{"aria-label":"Connection name",value:form.name,maxLength:64,disabled:formBusy,onChange:event=>edit("name",event?.target?event.target.value:String(event))})),
+  field("Subscription",h("select",{value:form.alias,disabled:formBusy,onChange:event=>chooseSubscription(event.target.value)},options(subs.map(item=>({value:item.alias,label:displaySubscription(item)})),"Select a subscription"))),
+  field("Server selection",h("select",{value:form.selection_mode,disabled:formBusy,onChange:event=>edit("selection_mode",event.target.value)},h("option",{value:"manual"},"Manual"),h("option",{value:"automatic"},"Automatic"))),
   form.selection_mode==="automatic"&&h("p",{className:"hid-note"},"Choose the fastest healthy server and switch to another server after repeated failures. The native VPN profile and its policies stay in place."),
   form.selection_mode==="automatic"&&poolSize>100&&h("p",{className:"hid-alert"},"Select up to 100 compatible servers in the server pool."),
-  (form.selection_mode==="manual"||!form.enabled)&&field(form.selection_mode==="automatic"?"Initial server":"Server",h("select",{value:form.endpoint_id,disabled:!!busy||endpointBusy||!form.alias,onChange:event=>chooseServer(event.target.value)},
+  (form.selection_mode==="manual"||!form.enabled)&&field(form.selection_mode==="automatic"?"Initial server":"Server",h("select",{value:form.endpoint_id,disabled:formBusy||endpointBusy||!form.alias,onChange:event=>chooseServer(event.target.value)},
    h("option",{value:""},endpointBusy?"Loading servers…":"Select a server"),...endpoints.map(item=>h("option",{key:item.id,value:item.id,disabled:!compatibleEndpoint(item)},item.name+" · "+item.protocol+(compatibleEndpoint(item)?"":" · Unsupported"))),
    form.endpoint_id&&!endpoints.some(item=>item.id===form.endpoint_id)&&h("option",{value:form.endpoint_id},"Saved server unavailable · choose another"))),
   form.selection_mode==="automatic"&&h("details",{className:"hid-pool"},h("summary",null,"Server pool · "+(form.poolAll?"All compatible servers":form.candidate_ids.length+" selected")),
-   h("label",{className:"hid-check"},h("input",{type:"checkbox",checked:form.poolAll,disabled:!!busy||endpointBusy,onChange:event=>setForm(current=>({...current,poolAll:event.target.checked,candidate_ids:event.target.checked?[]:endpoints.filter(compatibleEndpoint).map(item=>item.id)}))}),"Use all compatible servers"),
-   h("div",{className:"hid-pool-options"},...endpoints.map(item=>h("label",{key:item.id},h("input",{type:"checkbox","aria-label":"Use "+item.name,checked:compatibleEndpoint(item)&&(form.poolAll||form.candidate_ids.includes(item.id)),disabled:!!busy||!compatibleEndpoint(item),onChange:event=>changeConnectionPool(item.id,event.target.checked)}),item.name,h("small",null,compatibleEndpoint(item)?item.protocol:"Unsupported"))))),
+   h("label",{className:"hid-check"},h("input",{type:"checkbox",checked:form.poolAll,disabled:formBusy||endpointBusy,onChange:event=>setForm(current=>({...current,poolAll:event.target.checked,candidate_ids:event.target.checked?[]:endpoints.filter(compatibleEndpoint).map(item=>item.id)}))}),"Use all compatible servers"),
+   h("div",{className:"hid-pool-options"},...endpoints.map(item=>h("label",{key:item.id},h("input",{type:"checkbox","aria-label":"Use "+item.name,checked:compatibleEndpoint(item)&&(form.poolAll||form.candidate_ids.includes(item.id)),disabled:formBusy||!compatibleEndpoint(item),onChange:event=>changeConnectionPool(item.id,event.target.checked)}),item.name,h("small",null,compatibleEndpoint(item)?item.protocol:"Unsupported"))))),
   !subs.length&&h("p",{className:"hid-note"},"Add a subscription to choose a server."," ",btn("Add a subscription",()=>selectTab("subscriptions"))),
-  h("label",{className:"hid-check"},h("input",{type:"checkbox",checked:form.enabled,disabled:!!busy,onChange:event=>edit("enabled",event.target.checked)}),"Enable connection"),
+  h("label",{className:"hid-check"},h("input",{type:"checkbox",checked:form.enabled,disabled:formBusy,onChange:event=>edit("enabled",event.target.checked)}),"Enable connection"),
   h("p",{className:"hid-note"},"Devices and networks use this connection only after you assign a UniFi policy. You can manage policies separately after creation."),
-  h("div",{className:"hid-actions"},btn("Cancel",close),btn(form.slot==null?"Create connection":"Save changes",save,true,!available||!formReady)));
+  h("div",{className:"hid-actions"},btn("Cancel",close,false,!!busy||targetPending(form)),btn(form.slot==null?"Create connection":"Save changes",save,true,!available||!formReady)));
  const cards=rows.map(row=>h("article",{key:row.slot,className:"hid-card","data-connection":row.slot},
   h("div",{className:"hid-card-head"},h("h3",null,row.name),h("span",{className:"hid-status "+(fresh?row.state:"unavailable"),role:"status"},rowState(row))),
   details([["Server",row.endpoint_name||"Unavailable"],["Subscription",displaySubscription(subs.find(item=>item.alias===row.alias)||{alias:row.alias})],["Selection",row.selection_mode==="automatic"?"Automatic"+(row.failover_state&&row.failover_state!=="idle"?" · "+row.failover_state:""):"Manual"],["Public IP",fresh&&["online","failover"].includes(row.state)?row.public_ip||"—":"—"],["Latency",fresh&&["online","failover"].includes(row.state)&&Number.isFinite(row.latency_ms)?row.latency_ms+" ms":"—"]]),
   row.message&&h("p",{className:"hid-note"},message({message:row.message})),
+  selectionMatches(connectionJob,row)&&selectionView(connectionJob),
+  connectionPending[row.connection_id]&&h("p",{className:"hid-note",role:"status"},connectionPending[row.connection_id].label),
   h("div",{className:"hid-actions"},
-   btn(row.enabled?"Stop":"Connect",()=>toggle(row),!row.enabled,!available||!identified(row)||!row.network_id||["creating","deleting"].includes(row.state)),
-   btn("Edit",()=>open(row),false,!available||!identified(row)||["creating","deleting"].includes(row.state)),
+   btn(row.enabled||targetJob(row)?"Stop":"Connect",()=>toggle(row),!row.enabled&&!targetJob(row),!available||!identified(row)||targetPending(row)||(targetJob(row)?targetJob(row).cancellable!==true:!row.network_id||["creating","deleting"].includes(row.state))),
+   btn("Edit",()=>open(row),false,!available||!identified(row)||targetPending(row)||!!targetJob(row)||["creating","deleting"].includes(row.state)),
    btn("Policies ("+(row.policies_available===false?"?":row.policies?.length||0)+")",()=>{changePolicies({source:row.network_id||"",search:"",preview:null,confirm:null});selectTab("policies")}),
-   btn("Delete",()=>{setDeletion({slot:row.slot,connection_id:row.connection_id,name:row.name});setError("")},false,!available||!identified(row)))));
+   btn("Delete",()=>{setDeletion({slot:row.slot,connection_id:row.connection_id,name:row.name});setError("")},false,!available||!identified(row)||targetPending(row)||!!targetJob(row)))));
  const deleteRow=deletion&&rows.find(row=>row.slot===deletion.slot&&identified(row)&&row.connection_id===deletion.connection_id);
  const deleteDialog=deletion&&h("section",{className:"hid-section",role:"alertdialog","aria-label":"Delete connection"},
   h("h3",null,"Delete "+deletion.name+"?"),h("p",{className:"hid-note"},"This removes the saved connection and its native UniFi VPN profile. The subscription is retained."),
   !deleteRow?h("p",{className:"hid-alert"},"The connection changed. Close this confirmation and review the current list."):
    deleteRow.policies_available===false?h("p",{className:"hid-alert"},"Policy assignments are unavailable. Refresh before deleting this connection."):
    deleteRow.policies?.length?h("p",{className:"hid-alert"},"Reassign or remove its UniFi policies before deleting this connection."):null,
-  h("div",{className:"hid-actions"},btn("Cancel deletion",()=>setDeletion(null)),btn("Delete connection",remove,true,!available||!deleteRow||deleteRow.policies_available===false||!!deleteRow.policies?.length)));
+  h("div",{className:"hid-actions"},btn("Cancel deletion",()=>setDeletion(null)),btn("Delete connection",remove,true,!available||!deleteRow||targetPending(deleteRow)||!!targetJob(deleteRow)||deleteRow.policies_available===false||!!deleteRow.policies?.length)));
  const history=extra.history,historyRows=history?.connections?.length?history.connections:rows.map(row=>({connection_id:row.connection_id,name:row.name,segments:[],availability:null}));
  const historyView=h("section",{className:"hid-history","aria-label":"Health Check"},h("div",{className:"hid-card-head"},h("h3",null,"Health Check"),h("div",{className:"hid-range",role:"group","aria-label":"History range"},...[1,24].map(hours=>h("button",{key:hours,type:"button","aria-pressed":extra.hours===hours,disabled:!!busy,onClick:()=>chooseHours(hours)},hours+" h")))),
   extra.historyError&&h("p",{className:"hid-alert",role:"alert"},extra.historyError),
@@ -698,8 +756,11 @@ function Panel(){
   ...historyRows.map(row=>h("div",{className:"hid-history-row",key:row.connection_id,"data-history":row.connection_id},h("div",{className:"hid-history-row-head"},h("span",null,row.name),h("span",{title:"Availability over observed active periods"},Number.isFinite(row.availability)&&row.observed_seconds>0?row.availability.toFixed(1)+"%":"No data")),
    h("div",{className:"hid-history-track",role:"img","aria-label":row.name+" recorded health"},...timelineSegments(history?.start,history?.end,row.segments).map((segment,index)=>h("span",{key:index,className:segment.state,"data-health-state":segment.state,style:{width:(segment.end-segment.start)/(history.end-history.start)*100+"%"},title:HISTORY_STATES[segment.state]+" · "+timeText(segment.start)+" – "+timeText(segment.end)}))))),
   !historyRows.length&&h("p",{className:"hid-note"},"No connection history recorded yet."),historyRows.some(row=>row.summarized)&&h("p",{className:"hid-note"},"Timeline grouped into intervals; mixed intervals are shown as No data. Availability uses the original observations."),h("div",{className:"hid-history-legend"},...Object.entries(HISTORY_STATES).map(([state,label])=>h("span",{key:state,className:state},label))),h("p",{className:"hid-note"},"Recorded connection health. Gray gaps indicate missing measurements. Hover over a segment for its time and state."));
+ const detachedJob=connectionJob&&!rows.some(row=>selectionMatches(connectionJob,row));
  const connections=h("div",{className:"hid-stack",style:{maxWidth:1120}},deleteDialog,
-  h("div",{className:"hid-grid"+(form?" editing":"")},rows.length?h("div",{className:"hid-cards"},cards):h("div",{className:"hid-empty"},
+  data?.connection_operation_error&&h("p",{className:"hid-alert",role:"alert"},message({message:data.connection_operation_error})),
+  detachedJob&&h("article",{className:"hid-card"},h("h3",null,connectionJob.name||"New connection"),selectionView(connectionJob)),
+  h("div",{className:"hid-grid"+(form?" editing":"")},rows.length?h("div",{className:"hid-cards"},cards):detachedJob?null:h("div",{className:"hid-empty"},
    h("h3",null,data?"Your first connection":"Loading connections…"),h("p",{className:"hid-note"},"Add a subscription, then choose a server. Hiddify creates a native UniFi VPN profile for each saved connection."),
    btn(subs.length?"Choose a server":"Add a subscription",()=>subs.length?open():selectTab("subscriptions"),true,!fresh||!compatible)),editor),historyView);
  const subscriptions=h("div",{className:"hid-stack"},

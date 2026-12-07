@@ -1,257 +1,262 @@
 # Hiddify UniFi
 
-Native Hiddify connections for UniFi gateways, following the connection model
-used by [Amnezia UniFi](https://github.com/iskyneon/amnezia-unifi).
+![Hiddify UniFi panel](assets/panel.png)
 
-**Version `0.3.1b` begins the Beta channel.** It adds Events, editable Settings,
-observed Health Check history, candidate diagnostics and automatic server
-selection/recovery to the native connections and Policies workflow. Hiddify
-installs independently; an Amnezia component is not required.
+**Native Hiddify VPN client integration for UniFi gateways.**
 
-## Install or upgrade this version
+Manage subscription servers through native UniFi VPN profiles, assign routing policies, select healthy servers automatically, and monitor connection events and availability.
 
-Run as root on the UniFi gateway:
+[![release](https://img.shields.io/badge/release-0.3.2b-blue)](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.3.2b)
+![channel](https://img.shields.io/badge/channel-Beta-orange)
+![platform](https://img.shields.io/badge/platform-UniFi%20OS-informational)
+![architecture](https://img.shields.io/badge/architecture-ARM64-informational)
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/iskyneon/hiddify-unifi/v0.3.1b/install.sh -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh
+---
+
+## Contents
+
+- [Features](#features)
+- [Compatibility](#compatibility)
+- [Quick start](#quick-start)
+- [Management interface](#management-interface)
+- [Server selection and Health Check](#server-selection-and-health-check)
+- [Subscriptions](#subscriptions)
+- [Policy-based routing](#policy-based-routing)
+- [Architecture](#architecture)
+- [Management access](#management-access)
+- [Maintenance and recovery](#maintenance-and-recovery)
+- [Troubleshooting](#troubleshooting)
+- [Uninstall](#uninstall)
+- [Building and testing](#building-and-testing)
+- [Upstream](#upstream)
+
+## Features
+
+| Area | Capabilities |
+| --- | --- |
+| **UniFi integration** | Dedicated Hiddify Client section in local VPN settings and actual native VPN Client profiles |
+| **VPN connections** | Up to four saved Hiddify connections; manual or automatic server selection |
+| **Subscriptions** | Import, refresh, rename, replace the private URL and delete unused subscriptions |
+| **Automatic recovery** | Select a healthy server at Connect and recover after repeated upstream failures |
+| **Diagnostics** | Test subscription servers with real HTTPS requests and rank healthy candidates by response time |
+| **Health Check** | Editable monitoring settings, public IP, request latency and 1-hour / 24-hour availability history |
+| **Policy management** | Search, filter and bulk reassign native PBR rules; enable or disable rules and Kill Switch |
+| **Events** | Connection state, automatic selection and recovery events |
+| **Persistence** | Gateway-local subscriptions, VPN identities, settings and history; UI maintenance service |
+
+Hiddify installs independently. **Amnezia UniFi is not required.** When both are installed, their native UI integration cooperates while their VPN engines and connection data remain separate.
+
+## Compatibility
+
+Current verification scope:
+
+| Environment | Verified scope |
+| --- | --- |
+| **UDM Pro — SkyHome** | The operator confirmed that an earlier managed connection build reached Online. The new Beta workflows require acceptance on the gateway. |
+| **Network 11.1.61 UI fixture** | Automated installation, upgrade and removal against stock assets, including installation without Amnezia |
+| **Linux ARM64 runners** | Native WireGuard to VLESS WS / XHTTP, HTTPS and UDP DNS traffic, candidate checks and complete package builds |
+
+**Requirements:** ARM64 UniFi gateway, root shell access, supported UniFi Network assets and an available native VPN client slot. The installer checks the installed assets before applying its UI integration.
+
+The supported limit is four active native VPN clients, including clients managed by other applications, and four saved Hiddify connections. The managed traffic path currently supports IPv4. LAN DNS and traffic selection remain under UniFi's configuration. See [verification details](docs/development.md#verification-scope).
+
+## Quick start
+
+### Install or upgrade
+
+Open a root terminal on the gateway using either method below.
+
+#### Option A — UniFi Debug Console
+
+In **UniFi Devices**, select the **gateway**, open its **Settings** and choose **Debug** near the bottom of the panel. Confirm that `id -u` returns `0` before running the installer.
+
+#### Option B — SSH
+
+Enable SSH under UniFi OS **Settings → Control Plane → Console → SSH**, then connect:
+
+```sh
+ssh root@YOUR_GATEWAY_IP
 ```
 
-The same command installs on a clean gateway or upgrades an existing complete
-Hiddify installation. It downloads the full precompiled package, checks SHA-256
-and preserves subscriptions. The upgrade also corrects owned saved connection
-configs while retaining their native profile IDs and WireGuard keys.
-See the [release notes](docs/releases/v0.3.1b.md).
+Access instructions: [Ubiquiti — Connecting to UniFi with Debug Tools & SSH](https://help.ui.com/hc/en-us/articles/204909374-Connecting-to-UniFi-with-Debug-Tools-SSH).
 
-## The connection model
+#### Run the installer
 
-1. Open **UniFi Network → Settings → VPN → Hiddify Client**.
-2. Add a private HTTPS subscription under **Subscriptions**.
-3. Under **Connections**, choose **Add connection**, select a subscription and
-   server, and choose whether to enable the connection. The name follows the
-   server until you type a custom name. Choose **Automatic** to select a live
-   candidate at Connect and recover automatically after a remote failure.
-4. The application validates the selected server and creates an actual native
-   **VPN Client**. The saved connection appears in both Hiddify and UniFi.
-5. In UniFi's policy editor, select that VPN Client and the devices or networks
-   that should use it. Set the policy's **Kill Switch** for traffic that must
-   not fall back to the WAN.
+In either root terminal, run this single command:
 
-Adding a connection does not create a policy or select a LAN. Policy ownership
-and traffic selection stay in UniFi, as in Amnezia UniFi.
+```bash
+curl -fsSL https://raw.githubusercontent.com/iskyneon/hiddify-unifi/v0.3.2b/install.sh -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh
+```
 
-## Diagnostics and automatic recovery
+The installer selects installation or upgrade automatically, downloads the complete precompiled ARM64 package and verifies its SHA-256 checksum. Existing native VPN IDs, WireGuard keys, subscriptions, settings and history are retained. The gateway does not need a compiler.
 
-**Diagnostics** runs real HTTPS requests through each candidate's isolated
-loopback SOCKS proxy. It uses the same selected-proxy configuration as the
-connection engine, with no inherited subscription routes or direct fallback.
-Three successful requests qualify a healthy candidate; the table reports their
-median time to first response byte. This measures HTTPS responsiveness, not
-download bandwidth, ICMP ping or complete LAN policy correctness.
+Reload the UniFi page after updating. Open the **Settings gear** in Hiddify Client to check that the interface and backend versions match the installed release. See [Releases](https://github.com/iskyneon/hiddify-unifi/releases) and the [release notes](docs/releases/v0.3.2b.md).
 
-At most two temporary Core processes run concurrently across diagnostics and
-automatic selection. Scans are bounded and cancellable. Closing the page does
-not cancel an explicit diagnostic job; reopen Diagnostics to see its result.
-The probe instances have no WireGuard endpoint, TUN interface or native profile.
+### Configure a connection
 
-Automatic mode uses the selected candidate pool from the same subscription;
-an empty pool means all compatible servers. It checks candidates on Connect
-and chooses the lowest-latency healthy result. During use, three consecutive
-failed remote checks trigger another scan, with a default 60-second cooldown.
-A working connection is not moved merely because a different server measures
-slightly faster. A successful recovery replaces only the owned Core config;
-the native VPN ID, WireGuard keys and policy references stay the same.
-If the replacement fails, the previous Core configuration is restored.
+1. Open the **local gateway address** and navigate to **Settings → VPN → Hiddify Client**.
+2. Under **Subscriptions**, add a name and your private HTTPS subscription URL.
+3. Select **Add connection**, choose the subscription and a server, and enter a connection name. Selecting a server fills the name until you enter your own.
+4. Choose **Manual** to keep that server, or **Automatic** to select a healthy candidate from the subscription. You can restrict the automatic candidate pool.
+5. Enable the connection and save it. Hiddify creates the corresponding native **VPN Client**.
+6. In UniFi's policy editor, assign that VPN Client to the devices or networks that should use it. Configure the policy's **Kill Switch** for the required behavior when its VPN is unavailable.
 
-Existing connections retain **Manual** mode after upgrade. Choose Automatic
-explicitly in Edit to enable recovery. A stopped automatic connection selects
-again on its next Connect, including a switch made directly in UniFi.
+The native profile can appear before it reaches Online. Online requires both native WireGuard evidence and a successful request through the selected server. Adding a connection does not automatically route a LAN through it.
 
-## Events, Settings and Health Check
+## Management interface
 
-- **Events** shows bounded, sanitized connection state and recovery events.
-  It does not expose Core output, proxy credentials or subscription URLs.
-- The **Settings** gear contains application/Core versions and health URL,
-  interval, timeout, failure threshold and recovery cooldown. Changes persist
-  across service restarts; a stale browser tab cannot overwrite newer settings.
-- **Health Check** shows 1-hour or 24-hour observations. Online is green,
-  working recovery is blue, Offline is red, Disabled is gray, and missing
-  observations remain No data. Availability uses known active observations;
-  it excludes Disabled and No data. No data before installation is invented.
-- The page updates status automatically. The redundant header Refresh button
-  is removed; the Policies table retains its own refresh operation.
+| Section | Purpose |
+| --- | --- |
+| **Connections** | Create, edit, connect, stop and delete profiles; view the selected server, public IP, latency and Health Check history |
+| **Subscriptions** | Manage subscription names, private URLs and server lists |
+| **Events** | Inspect recorded connection and recovery events |
+| **Policies** | View native routing rules, filter by interface and apply reviewed bulk changes |
+| **Diagnostics** | Check candidate servers, inspect results and cancel a test |
+| **Settings** | Configure health checks and recovery thresholds; view release and Core information |
 
-Subscriptions have **Edit** and **Delete** controls. Edit changes the display
-name or replaces the private URL; a blank replacement URL keeps the stored
-one. Replacement is downloaded and parsed before the atomic registry change.
-Refresh preserves the display name. Delete refuses subscriptions referenced
-by saved connections and tells you which connections must be changed first.
+Status updates automatically. The image above uses illustrative data rendered with the shipped interface; it is not a capture of a customer's gateway. Health Check displays connection availability. Bandwidth charts and monthly traffic accounting are outside this Beta.
 
-## Policies
+## Server selection and Health Check
 
-**Hiddify Client → Policies** manages existing native UniFi Traffic Routes.
-It follows the [Amnezia Policies implementation](https://github.com/iskyneon/amnezia-unifi/blob/1fe68d175287a544e89e2280892a7947c9c30e04/src/panel-module.js):
+### Manual and Automatic
 
-- Search the policy table and filter by its current interface. The table shows
-  each policy's interface, enabled state and Kill Switch setting.
-- Select individual or visible policies. Selections remain visible in the
-  selected count when a filter hides their rows.
-- Choose **Reassign VPN**, **Enable**, **Disable**, **Enable Kill Switch** or
-  **Disable Kill Switch**. Reassignment requires an explicitly selected,
-  enabled native VPN destination; other VPN applications can be destinations.
-- **Review changes** shows the before and after values. **Apply changes** is
-  the separate action that writes the reviewed changes to UniFi.
-- Each write preserves the rest of the full native rule, compares the current
-  rule with the reviewed version, and reads it again to verify the result.
+**Manual** keeps the selected server. **Automatic** checks the selected candidate pool at Connect and chooses the fastest healthy result. During operation, repeated failed checks trigger another selection. A healthy working server remains selected until recovery is needed.
 
-An incomplete or unverified batch remains in a browser recovery journal.
-**Restore previous settings** works in reverse order and stops when a rule
-has changed independently. **Discard journal** removes only the recovery
-information after confirmation. A fully verified successful batch clears its
-journal. Protected, ambiguous or unsupported policies cannot be changed here.
+Saving or connecting in Automatic mode starts a background operation. Its card shows the selection phase and actual candidate progress while navigation and status updates remain available. Cancel is available before configuration changes begin; Stop cancels selection for the connection before disabling it. Closing the page does not cancel accepted work.
 
-The Policies button on a connection card opens this table filtered to that
-native profile. Creating rules and editing their source devices, networks or
-matching conditions remain in UniFi's policy editor. No Amnezia component is
-required, and installing an update does not apply any policy changes.
+Automatic recovery replaces the selected Core configuration while retaining the native VPN profile, WireGuard identity and PBR references. If replacement fails, the previous configuration is restored. Existing connections retain Manual after upgrading; select Automatic in **Edit** to enable recovery.
 
-## Saved connection operations
+| Setting | Default behavior |
+| --- | --- |
+| Check endpoint | `https://1.1.1.1/cdn-cgi/trace` |
+| Check interval | 10 seconds between scheduled connection checks |
+| Request timeout | 8 seconds |
+| Recovery threshold | Three consecutive failed connection checks |
+| Recovery cooldown | 60 seconds between recovery attempts |
+| Candidate pool | All compatible servers, or an explicitly selected set |
 
-- **Connect / Stop** changes the native VPN Client's enabled state.
-- **Edit** changes the remote server while retaining the native profile ID,
-  WireGuard identity and referring policies. Failed replacement restores the
-  previous Core configuration.
-- **Delete** checks exact ownership, refuses deletion while policies refer to
-  the profile, and retains local identity until native removal is observed.
-- A separate service observes switches made directly in UniFi and resumes
-  saved enabled connections after a restart. Closing the browser does not stop
-  a connection.
+The health endpoint, interval, timeout, threshold and cooldown are editable in **Settings**. Monitoring and recovery run on the gateway and continue after the browser is closed. A change of public exit can interrupt existing sessions.
 
-**Online** requires an enabled owned native peer, a fresh WireGuard handshake,
-the expected UDP listener owned by the managed Core process, and a recent
-successful HTTPS request through the selected proxy. Public IP and request
-latency come from that request. This is upstream health; it does not establish
-that a particular LAN policy is forwarding traffic. Missing or unavailable
-native handshake evidence is not reported as Online.
+### Diagnostics
 
-## Traffic path
+Select a subscription and click **Test servers**. Each candidate is checked with three HTTPS requests through an isolated instance of the bundled Core. A healthy candidate passes all three; **Latency** is the median time to the first response byte.
+
+Up to two temporary Core instances run concurrently. A scan accepts up to 100 compatible candidates and has a fixed time budget; untested candidates are shown separately from failed ones. The selected pool can be narrowed for a large subscription. A diagnostic job continues after leaving the page and can be reopened or cancelled.
+
+### Availability history
+
+Health Check offers **1 h** and **24 h** views:
+
+| Color / state | Meaning |
+| --- | --- |
+| **Green — Online** | Verified connection health |
+| **Blue — Failover** | Service is working through an automatically selected replacement |
+| **Red — Offline** | An enabled connection has no verified working service |
+| **Gray — Disabled** | Connection is stopped |
+| **No data** | No observation was recorded, including time before monitoring began |
+
+Availability includes Online and working Failover periods; Disabled and No data are excluded. Hover over a segment to inspect its interval. A successful upstream check does not by itself establish that every LAN client's policy and DNS configuration are correct.
+
+## Subscriptions
+
+**Refresh** downloads and validates the server list while retaining the subscription's display name. **Edit** changes the display name or replaces the private URL; leave the replacement URL blank to keep the current one. The existing private URL is never displayed in the panel.
+
+**Delete** is available for subscriptions that no saved connection uses. If a subscription is still referenced, the panel identifies those connections so they can be changed or removed first. A failed download or validation keeps the previous saved subscription.
+
+## Policy-based routing
+
+Open **Settings → VPN → Hiddify Client → Policies**.
+
+1. Search for rules or filter by their current interface.
+2. Select individual rules or all visible rules.
+3. Choose **Reassign VPN**, **Enable**, **Disable**, **Enable Kill Switch** or **Disable Kill Switch**.
+4. Select the destination VPN if needed, then choose **Review changes**.
+5. Check the before and after values and select **Apply changes**.
+
+Each update retains the other native rule fields, checks for intervening edits and reads the rule back to verify the result. A completed batch clears its recovery journal. An incomplete or unverified batch retains a browser-local journal; restore the previous settings or explicitly discard that journal before starting another batch.
+
+The **Policies** button on a connection card opens the table filtered to that profile. Creating rules and editing their source devices, networks or matching conditions remain in UniFi. Policy batches apply one rule at a time; disabling a rule or its Kill Switch changes the affected traffic's fallback behavior.
+
+## Architecture
 
 ```mermaid
 flowchart TD
-  A[LAN device] --> B[UniFi policy and native WireGuard client]
-  B --> C[Core userspace WireGuard endpoint on loopback]
-  C --> D[Selected subscription server]
-  D --> E[Internet]
+    LAN[LAN clients] --> PBR[UniFi routing policies]
+    PBR --> WG[Native WireGuard VPN Client]
+    WG --> Core[Core WireGuard endpoint on loopback]
+    Core --> Proxy[Selected subscription server]
+    Proxy --> Internet[Internet]
+    Panel[Hiddify management panel] -. management .-> Manager[Connection manager]
+    Manager -. health and recovery .-> Core
 ```
 
-Each connection uses the WireGuard endpoint in the pinned Hiddify Core. It
-accepts one authenticated native peer and forwards TCP/UDP through one selected
-proxy. No source subscription routes, direct fallback, public proxy listener or
-host TUN are inherited. Both native-client SNAT and forwarded LAN IPv4 source
-addresses are accepted for that peer.
+UniFi owns the native VPN profiles and routing policies. Hiddify manages the selected proxy, local WireGuard endpoint, connection health and recovery. Configuration and operational data stay on the gateway. The current managed path uses Core's userspace WireGuard endpoint; implementation details and the distinction from earlier TUN prototypes are documented in [Architecture](docs/architecture.md).
 
-The UDP listener binds to the loopback **interface** using `bind_interface`.
-The service has `CAP_NET_RAW` for that bind and has no `CAP_NET_ADMIN`. Requests
-to the endpoint's own address and loopback destinations are rejected.
+## Management access
 
-Core uses loopback availability to keep this local listener open even when the
-gateway's default route lives in a policy table. Explicit wildcard source
-addresses on the selected proxy and the system DNS resolver keep their egress
-under the kernel's existing routing. This does not install host routes or
-change UniFi policy rules. Startup and the final HTTPS check both verify the
-listener's process ownership; a SOCKS-only process reports a local WireGuard
-failure.
+Use the gateway's **local UniFi address** and administrator session. The embedded panel is available at **Settings → VPN → Hiddify Client**. The authenticated standalone page is also available on the same gateway at:
 
-## Independent installation and ownership
+```text
+/proxy/network/hiddify-native/ui
+```
 
-**Amnezia UniFi is not required.** Hiddify installs, verifies and maintains its
-own native UI. If an installed Amnezia compositor already owns shared UniFi
-assets, Hiddify cooperates with that owner to preserve both tabs. It does not
-use Amnezia's VPN engine, connection storage, namespace or ports.
+The standalone page uses the existing UniFi session. This release does not provision a separate remote-access password or public HTTPS listener. Native policy editing requires the local UniFi context.
 
-The package contains the precompiled ARM64 Core, Python backend, frontend and
-systemd units. The gateway does not compile Core or run the CI suite.
+## Maintenance and recovery
 
-- `hiddify-unifi-panel.service`: authenticated administrator API.
-- `hiddify-unifi-connections.service`: background native-state reconciliation.
-- `hiddify-unifi-connection@N.service`: one Core process per saved connection.
-- Native UI maintenance remains independent of the VPN runtime.
+| Component | Location |
+| --- | --- |
+| Private application data | `/data/hiddify-native/` |
+| Core binary | `/data/hiddify-native/bin/hiddify-core` |
+| Saved VPN identities and configurations | `/data/hiddify-native/managed/` |
+| Subscriptions | `/data/hiddify-native/subscriptions/` |
+| Health and recovery settings | `/data/hiddify-native/settings.json` |
+| Events and Health Check database | `/data/hiddify-native/telemetry.sqlite3` |
+| Panel service | `hiddify-unifi-panel.service` |
+| Connection manager | `hiddify-unifi-connections.service` |
+| Core process for slot N | `hiddify-unifi-connection@N.service` |
+| Native UI maintenance timer | `hiddify-unifi-panel-maintain.timer` |
 
-The product installer accepts `--install`, `--upgrade`, `--status`
-and `--remove`; former `*-test` names remain aliases. Upgrades retain IDs, keys
-and policies. Uninstallation requires removing saved connections first and
-preserves subscriptions.
+The connection manager observes native enable/disable changes and resumes saved enabled connections after restarting. The UI maintenance timer reconciles supported integration assets. Compatibility with a new firmware or Network build is checked separately.
 
-Private data lives under `/data/hiddify-native`. Managed slots use `managed/N`;
-old staged experiments use `connections/N`. Existing legacy slots and occupied
-ports are reserved, never adopted or overwritten. A lost creation response is
-reconciled by exact identity, never blindly posted again.
+### Existing connections during upgrades
 
-The supported compatibility limit is four enabled native VPN Client profiles,
-including other applications, and four saved Hiddify slots. Disabled foreign
-profiles do not consume the active limit. This follows the Amnezia compatibility
-constraint, not hardware capacity discovery. Managed UDP ports are 53001–53004; private
-health listeners are 53101–53104.
+Updates preserve saved connection identities and referring policies. Existing foreign profiles and occupied ports are reserved; Hiddify does not adopt them. If ownership or saved configuration cannot be established, the operation reports the conflict instead of replacing that profile. Keep backups of private subscription and VPN data with the gateway backup.
 
-## Verification and remaining scope
+## Troubleshooting
 
-The [managed WireGuard workflow](.github/workflows/managed-wireguard.yml) runs
-the exact committed ARM64 Core with the production configuration renderer and
-private WS/XHTTP subscriptions. It exercises a real kernel WireGuard peer and
-an isolated forwarded LAN without source NAT: HTTPS, UDP DNS, an authenticated
-handshake, nonloopback ingress rejection, host-service isolation and tunnel
-failure with the runner's ordinary WAN still available. Consult the run result
-before claiming a transport is verified.
+If the Hiddify menu is missing, open the local gateway address, reload browser assets and check the installed interface/backend versions in Settings.
 
-Lifecycle tests exercise lost API responses, native ownership, stable server
-edits, failed-edit recovery, observed native toggles, late health results and
-delayed deletion. Installer tests use an independent disposable UniFi UI fixture.
+```sh
+systemctl status hiddify-unifi-panel.service hiddify-unifi-connections.service hiddify-unifi-panel-maintain.timer --no-pager
+journalctl -u hiddify-unifi-panel.service -u hiddify-unifi-connections.service -u hiddify-unifi-panel-maintain.service -n 100 --no-pager
+PYTHONPATH=/opt/hiddify-unifi/lib python3 -m hiddify_unifi.connection_runtime --status
+```
 
-The operator confirmed that dev.2 reached **Online** on SkyHome, an **UDM Pro,
-UniFi OS 6.0.19 / Network 11.1.61**. The brief Profile missing status during
-accepted native provisioning is corrected in dev.3. On-device policy editing,
-LAN forwarding, DNS, native Kill Switch behavior, reboot recovery and continued
-coexistence still need their own acceptance. Linux runner isolation cannot
-establish the gateway's policy behavior.
+For a connection problem, check **Events**, then test its subscription in **Diagnostics**. Verify that the native VPN Client is enabled and that the intended UniFi policy selects it. **Connecting** can indicate that the native handshake or upstream check is still pending.
 
-This change supports IPv4. Candidate diagnostics have real ARM64 checks in
-the same build gate; recovery transactions have targeted lifecycle tests.
-On-device recovery and LAN policy
-acceptance on SkyHome remain operator checks; a Linux runner cannot establish
-UniFi gateway routing behavior. Monthly traffic accounting and a bandwidth
-chart are not included in this Beta; the Health Check bar shows actual service
-observations. See the [implementation comparison](docs/amnezia-comparison.md).
+Report the gateway model, UniFi OS version, Network version and Hiddify release in [Issues](https://github.com/iskyneon/hiddify-unifi/issues). Remove private subscription URLs, keys and credentials before attaching logs.
 
-## Development
+## Uninstall
+
+Reassign or remove policies referring to Hiddify profiles, then delete the saved Hiddify connections in the panel. Run as root:
 
 ```bash
-python3 -m pip install -e .
-python3 -m unittest discover -s tests -v
-python3 scripts/sync_policy_core.py --check
-node scripts/test_policies_core.js
-node scripts/test_native_ui.js
-node scripts/test_standalone_ui.js
+curl -fsSL https://raw.githubusercontent.com/iskyneon/hiddify-unifi/v0.3.2b/install.sh -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh --remove
 ```
 
-Edit `web/policies-core.js` for shared policy behavior, then run
-`python3 scripts/sync_policy_core.py`. The command embeds the same controller
-in both self-contained panels; CI and the package builder reject divergence.
+Removal restores the owned UI changes and stops Hiddify services. Subscriptions, settings and Events/history are retained. Reload the UniFi page afterward.
 
-Live workflows require `HIDDIFY_SUBSCRIPTION_URL` in repository Actions secrets.
-The URL is never copied to the gateway, committed, printed or uploaded in an
-artifact. Import the gateway subscription separately through its authenticated UI.
+## Building and testing
 
-The previous SOCKS test, TUN staging, namespace guard and disabled pilot modules
-remain for inspecting earlier experiments; they are not the saved connection
-runtime. Their [functional test](docs/functional-test.md) and
-[native pilot](docs/native-unifi-pilot.md) guides describe those earlier paths.
+The [managed WireGuard workflow](.github/workflows/managed-wireguard.yml) checks the bundled ARM64 Core with real WS / XHTTP traffic, candidate probes and both interfaces in Chromium before building the complete installer. The [publication workflow](.github/workflows/publish-managed-installer.yml) promotes that exact artifact and verifies anonymous public installation, upgrade and removal.
 
-## Sources
+See [Development](docs/development.md) for local checks, package construction, source pins and the scope of gateway acceptance. Detailed release changes are recorded under [docs/releases](docs/releases).
 
-- [Hiddify Core](https://github.com/hiddify/hiddify-core), pinned at
-  `e2975bc3daf6a7571623637deebd9beb54fcfaba`.
-- Its [sing-box fork](https://github.com/hiddify/hiddify-sing-box), pinned at
-  `e4ec26bfb0fc0f2ff189612326e26070e8abe815`.
-- [Amnezia UniFi](https://github.com/iskyneon/amnezia-unifi), reviewed at
-  `1fe68d175287a544e89e2280892a7947c9c30e04`.
+## Upstream
+
+- [Hiddify Core](https://github.com/hiddify/hiddify-core)
+- [Hiddify sing-box](https://github.com/hiddify/hiddify-sing-box)
+- [Amnezia UniFi](https://github.com/iskyneon/amnezia-unifi) — connection and native UI workflow reference
 
 Independent community project, not affiliated with Ubiquiti or Hiddify.
