@@ -45,6 +45,22 @@ Actual protocol and hardware support must be verified; this is a roadmap.
 | UniFi Network settings panel | Not implemented |
 | Installer / release | Not implemented |
 
+## Private live subscription tests
+
+A manual GitHub Actions workflow can check actual Hiddify Manager subscription
+parsing and send bounded HTTPS requests through real VLESS/WS, XHTTP and other
+compatible endpoints. **The subscription URL is never committed or printed.**
+
+1. Add repository Actions secret `HIDDIFY_SUBSCRIPTION_URL` using
+   [GitHub Settings → Actions secrets](https://github.com/iskyneon/hiddify-unifi/settings/secrets/actions).
+   Paste the private URL there, not into a commit or workflow input.
+2. Run [Private Live Hiddify Subscription Test](https://github.com/iskyneon/hiddify-unifi/actions/workflows/live-subscription.yml).
+3. Review only sanitized transport results in the workflow log.
+
+See [Live subscription testing](docs/live-testing.md). Without the secret,
+this manual workflow will explicitly refuse to run. No remote nodes are
+automatically contacted by normal CI.
+
 ## Development quick start
 
 On a development machine with Python 3.10+:

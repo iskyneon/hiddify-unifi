@@ -1,0 +1,26 @@
+# Local / sensitive subscription data and generated tunnel secrets
+.env
+.env.*
+!.env.example
+*.sub
+*.url
+*.key
+native-client.conf
+wg-bridge.conf
+engine.json
+staging.json
+bridge-staging.json
+*.local.json
+*.private.json
+*.log
+
+# Build and test outputs
+dist/
+artifacts/
+build/
+*.egg-info/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
