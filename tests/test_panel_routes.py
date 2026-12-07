@@ -66,6 +66,21 @@ class RouteComposerTests(unittest.TestCase):
                 panel_routes.reconcile(self.nginx, self.template)
         self.assertEqual(self.nginx.read_text(), AWG)
 
+    def test_recovery_can_remove_owned_bad_nginx_block(self):
+        composed = panel_routes.compose(AWG, TEMPLATE)
+        self.nginx.write_text(composed)
+        # nginx -t initially rejects the installed Hiddify block; removing
+        # this exact owned block should still be permitted and then validated.
+        checks = iter([True])
+        with patch.object(panel_routes.os, "geteuid", lambda: 0), \
+             patch.object(panel_routes, "_nginx_check",
+                          lambda: next(checks)), \
+             patch.object(panel_routes.subprocess, "run",
+                          lambda *args, **kwargs: type("Result", (), {"returncode": 0})()):
+            self.assertTrue(panel_routes.reconcile(
+                self.nginx, self.template, remove=True)["changed"])
+        self.assertEqual(self.nginx.read_text(), AWG)
+
     def test_reconcile_success_and_remove_only_hiddify_routes(self):
         runner = type("Result", (), {"returncode": 0})()
         with patch.object(panel_routes.os, "geteuid", lambda: 0), \

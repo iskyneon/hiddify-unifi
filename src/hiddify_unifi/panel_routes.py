@@ -86,7 +86,7 @@ def reconcile(config: Path = NGINX, template: Path = TEMPLATE,
         raise RouteError("Owned Hiddify nginx route template is unavailable")
     if not dry_run and os.geteuid() != 0:
         raise RouteError("Root privileges required for nginx configuration changes")
-    if not dry_run and not _nginx_check():
+    if not dry_run and not remove and not _nginx_check():
         raise RouteError("Existing nginx configuration fails validation; no changes made")
     if dry_run:
         before = config.read_text(encoding="utf-8")
