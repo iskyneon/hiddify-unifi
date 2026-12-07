@@ -228,6 +228,12 @@ class NativeDataplane:
                 for command in guard_commands():
                     self._exec(*command)
                 self._exec("nft", "-f", "-", input=firewall())
+                # Scoped allowances analogous to the working AWG bridge.
+                # Never alter the host FORWARD policy or other UniFi rules.
+                self._exec("iptables", "-I", "FORWARD", "1", "-i", "hidb1",
+                           "-o", "hidt1", "-j", "ACCEPT")
+                self._exec("iptables", "-I", "FORWARD", "1", "-i", "hidt1",
+                           "-o", "hidb1", "-j", "ACCEPT")
                 self._exec("ip", "link", "add", "hidb1", "type", "wireguard")
                 self._exec("wg", "setconf", "hidb1", str(self._source("wg-bridge.conf")))
                 self._exec("ip", "address", "replace", "10.254.244.5/30",
@@ -290,3 +296,85 @@ class NativeDataplane:
             "host_default_route_modified": False,
             "native_pbr_enabled": False,
         }
+
+
+    def stop(self, api=None, udapi=None, *, confirm: bool = False) -> dict:
+        """Remove ONLY owned routes/interfaces after confirming native PBR is OFF.
+
+        An unresponsive UniFi Network API is not evidence that PBR is disabled.
+        Keep the blackhole if any operation is ambiguous, including after
+        forced termination of the local Core service.
+        """
+        if confirm is not True:
+            raise DataplaneError("Explicit experimental pilot confirmation required")
+        if self.euid() != 0:
+            raise DataplaneError("Root privileges are required")
+        if api is None or udapi is None:
+            raise DataplaneError("Verified native VPN and PBR inventory is required")
+        with _exclusive(self.root):
+            marker = _check_json(self.marker)
+            if (marker.get("schema") != 1
+                    or marker.get("slot") != SLOT
+                    or marker.get("owner") != "iskyneon/hiddify-unifi"):
+                raise DataplaneError("Native dataplane ownership marker mismatch")
+            from .binding import staged_identity, verify_native_binding
+            from .unifi_pilot import _profile_filename, _route_marker
+            networks, routes = api.networks(), api.routes()
+            peers = udapi()
+            if not isinstance(networks, list) or not isinstance(routes, list):
+                raise DataplaneError("Cannot verify native UniFi configuration")
+            identity = staged_identity(self.root, SLOT)
+            bound = verify_native_binding(identity, peers)
+            if bound["state"] not in ("unbound", "verified"):
+                raise DataplaneError("Native cryptographic peer identity mismatch")
+            # Refuse removal if ANY configuration still refers to this bridge
+            # while enabled, or if an unknown route references an owned ID.
+            owned = [n for n in networks
+                     if n.get("wireguard_client_configuration_filename")
+                     == _profile_filename(SLOT)]
+            if any(n.get("enabled") is not False for n in owned):
+                raise DataplaneError("Disable native UniFi VPN profile before teardown")
+            profile_ids = {n.get("_id") for n in owned}
+            for item in routes:
+                if (item.get("description") == _route_marker(SLOT)
+                        or item.get("network_id") in profile_ids):
+                    if item.get("enabled") is not False:
+                        raise DataplaneError("Disable owned UniFi PBR before teardown")
+            if any(isinstance(p, dict) and p.get("enabled") is True
+                   and any(peer.get("address") == "127.0.0.1"
+                           and peer.get("port") == 53001
+                           for peer in p.get("remotePeers", []) or [])
+                   for p in peers):
+                raise DataplaneError("Native UniFi peer is still active")
+            # First block ALL native ingress, then stop the engine. If Core
+            # vanishes, only the blackhole remains in the policy table.
+            try:
+                self._exec("ip", "-4", "route", "replace", "blackhole",
+                           "default", "metric", "1", "table", str(ROUTE_TABLE))
+                self._exec("ip", "-6", "route", "replace", "unreachable",
+                           "default", "metric", "1", "table", str(ROUTE_TABLE))
+                self._exec("systemctl", "stop", SERVICE)
+                self._exec("ip", "link", "delete", "hidb1", required=False)
+                # Own two precise iptables allowances, never flush the chain.
+                for origin, target in (("hidb1", "hidt1"), ("hidt1", "hidb1")):
+                    self._exec("iptables", "-D", "FORWARD", "-i", origin,
+                               "-o", target, "-j", "ACCEPT")
+                self._exec("nft", "delete", "table", "inet", TABLE)
+                for family in ("-4", "-6"):
+                    self._exec("ip", family, "rule", "del", "pref",
+                               str(ROUTE_PRIORITY), "iif", "hidb1",
+                               "lookup", str(ROUTE_TABLE))
+                for family in ("-4", "-6"):
+                    self._exec("ip", family, "route", "flush", "table",
+                               str(ROUTE_TABLE))
+                self.marker.unlink()
+                return {"slot": SLOT, "state": "stopped",
+                        "native_pbr_enabled": False,
+                        "host_default_route_modified": False}
+            except Exception:
+                marker["state"] = "manual-review"
+                atomic_write(self.marker,
+                             (json.dumps(marker, sort_keys=True) + "\n").encode())
+                raise DataplaneError(
+                    "Native pilot could not be removed completely; manual review required"
+                )
