@@ -9,11 +9,12 @@
 ![status](https://img.shields.io/badge/status-pre--alpha-orange)
 ![target](https://img.shields.io/badge/target-Linux%20ARM64-blue)
 
-**Status: pre-alpha — not yet a functional VPN client or production installer.**
-Current code provides private subscriptions, offline single-proxy TUN and
-WireGuard bridge configuration staging, and an opt-in namespace-only ingress
-route guard. It does not change host WAN routes, native UniFi VPN clients,
-firewall rules, PBR policies, or Network UI assets.
+**Status: pre-alpha — not a production installer.**
+The official ARM64 Core and real WS/XHTTP/HTTP forwarding have passed live CI.
+The gateway control plane includes a **disabled-only** native UniFi VPN Client
+and PBR provisioning module with guarded rollback, but it is not exposed as a
+live CLI command or connected to an authenticated UniFi panel. No gateway
+configuration is changed by installing or running the development tests.
 
 ## Planned features
 
@@ -45,9 +46,26 @@ Actual protocol and hardware support must be verified; this is a roadmap.
 | **Live remote HTTPS and UDP DNS over WG → TUN** | **Verified on separate Linux ARM64 runners: VLESS WS, XHTTP, HTTP** |
 | **Crash fail-closed with working namespace WAN** | **Verified for all three transports on CI** |
 | Native UniFi profile cryptographic identity check | Implemented read-only; hardware pending |
-| Gateway egress service / native UniFi PBR | Not implemented |
+| Native VPN Client + PBR create (disabled only) | **Implemented in control module; 100% mocked UniFi API tests** |
+| Scoped conflict check and rollback journal | **Implemented and tested; hardware pending** |
+| Live gateway provision/activate / authenticated panel | Not yet exposed |
+| Production gateway egress service and PBR activation | Not implemented |
 | UniFi Network settings panel | Not implemented |
 | Installer / release | Not implemented |
+
+## Native UniFi integration (experimental)
+
+The [native UniFi pilot](docs/native-unifi-pilot.md) adds:
+- Strict localhost-only API transport targeting the Network backend.
+- Offline planning, explicit-target selection and collision checks.
+- Creation of a **disabled** native WireGuard client and a **disabled** PBR
+  with `kill_switch_enabled=true`.
+- Private transaction journal and reverse-order, identity-checked rollback.
+- Refusal to modify Amnezia UniFi objects or enable all-client routing.
+
+All writes are exercised only with a simulated API in CI. The module is **not**
+called from the command line and must only be integrated with a locally
+authenticated administrator panel after on-device compatibility checks.
 
 ## Private live subscription tests
 
