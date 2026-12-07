@@ -1,25 +1,71 @@
 #!/usr/bin/env bash
-# Dispatch the verified all-in-one package; all binaries are precompiled.
+# One complete Hiddify product package, following the AWG console workflow.
 set -Eeuo pipefail
 SELF="$(cd -- "$(dirname -- "$0")" && pwd)"
 ROOT="$(cd -- "$SELF/.." && pwd)"
+. "$ROOT/deploy/console.sh"
+hid_init "0.1.0-alpha.2"
 MODE="--install-test"
 if [[ "$#" -gt 0 ]]; then MODE="$1"; fi
+[[ "$#" -le 1 ]] || { echo "One operation at a time" >&2; exit 2; }
+
+check_profiles() {
+  PYTHONPATH="$ROOT/src" python3 - <<'PY'
+from hiddify_unifi.native import query_native_clients
+data=query_native_clients()
+if not data.get("read_only") or not isinstance(data.get("awg_range_occupied"),list):
+    raise SystemExit("UniFi native VPN inventory is unavailable")
+print("VPN profile inventory read; no profiles modified")
+PY
+}
+panel_ready() { systemctl is-active --quiet hiddify-unifi-panel.service; }
+native_visible() {
+  [[ -f /data/awg-native/settings.js ]] &&
+    grep -Fq '/settings/vpn/hiddify' /data/awg-native/settings.js
+}
+report_location() {
+  if native_visible; then
+    hid_note "UniFi Network → Settings → VPN → Hiddify Client"
+  else
+    hid_note "Hiddify page: /proxy/network/hiddify-native/ui"
+    hid_note "Native VPN tab: install Amnezia UniFi v0.5.1 after this upgrade."
+  fi
+}
 case "$MODE" in
   --install-test)
-    bash "$ROOT/deploy/test-client.sh" --install ;;
+    hid_run "Checking compatibility" bash "$ROOT/deploy/preview.sh" --check
+    hid_run "Checking existing VPN profiles" check_profiles
+    hid_run "Installing components" bash "$ROOT/deploy/test-client.sh" --install
+    hid_run "Starting panel" panel_ready
+    hid_success "Panel installed"
+    report_location
+    ;;
   --upgrade-test)
-    bash "$ROOT/deploy/upgrade-product.sh" ;;
-  --status)
-    bash "$ROOT/deploy/test-client.sh" --status ;;
-  --remove-test)
-    bash "$ROOT/deploy/test-client.sh" --remove ;;
+    hid_run "Checking compatibility" bash "$ROOT/deploy/preview.sh" --check
+    hid_run "Checking existing VPN profiles" check_profiles
+    hid_run "Updating components" bash "$ROOT/deploy/upgrade-product.sh"
+    hid_run "Starting panel" panel_ready
+    hid_success "Panel updated"
+    report_location
+    ;;
   --check)
-    bash "$ROOT/deploy/preview.sh" --check ;;
+    hid_run "Checking compatibility" bash "$ROOT/deploy/preview.sh" --check
+    hid_run "Checking existing VPN profiles" check_profiles
+    hid_success "Preflight passed"
+    ;;
+  --status)
+    bash "$ROOT/deploy/test-client.sh" --status
+    ;;
+  --remove-test)
+    hid_run "Removing Hiddify components" bash "$ROOT/deploy/test-client.sh" --remove
+    hid_success "Hiddify test client removed"
+    ;;
   --help)
-    printf 'Hiddify UniFi v0.1.0-alpha.1 (linux/arm64)\n'
-    printf 'Options: --install-test --upgrade-test --status --remove-test --check\n' ;;
+    hid_note "Hiddify Client for UniFi · v0.1.0-alpha.2"
+    hid_note "Options: --install-test --upgrade-test --status --remove-test --check"
+    ;;
   *)
     echo "Unsupported Hiddify UniFi operation: $MODE" >&2
-    exit 2 ;;
+    exit 2
+    ;;
 esac

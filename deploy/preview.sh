@@ -61,7 +61,7 @@ else:
     print("UniFi nginx not mounted: static route composition only")
 PY
   PYTHONPATH="$SOURCE/src" python3 -m unittest discover -s "$SOURCE/tests" -q
-  if command -v node >/dev/null; then node --check "$SOURCE/web/app.js"; fi
+  if command -v node >/dev/null; then node --check "$SOURCE/web/app.js"; node --check "$SOURCE/web/native-panel.js"; fi
   echo "Preflight passed; nothing installed or changed."
   exit 0
 fi
