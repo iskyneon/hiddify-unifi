@@ -17,6 +17,46 @@ panel exposes a sanitized overview and a PBR **preview** via the authenticated
 UniFi nginx proxy. No web endpoint can activate or delete VPN/PBR objects.
 No gateway configuration has been changed by this project.
 
+## One-command UDM Pro **preview** (not yet a VPN)
+
+The one-command bootstrap is now committed as [install.sh](install.sh).
+It has passed a real GitHub source-download + read-only preflight on an ARM64
+CI runner. **No live UniFi gateway has been used to verify installation.**
+Run only on a test gateway or after a configuration backup.
+
+Check without installation:
+
+```bash
+curl -fsSL "https://raw.githubusercontent.com/iskyneon/hiddify-unifi/main/install.sh" -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh --check
+```
+
+To install the **read-only** diagnostics/UI page after preflight:
+
+```bash
+curl -fsSL "https://raw.githubusercontent.com/iskyneon/hiddify-unifi/main/install.sh" -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh --check && bash /tmp/hiddify-install.sh --install-readonly
+```
+
+Open: `https://YOUR-UNIFI-GATEWAY/proxy/network/hiddify-native/ui`
+while authenticated in UniFi. This standalone companion is **not** registered
+under Settings > VPN, cannot activate Hiddify Core, and cannot create
+or enable PBR. The subscription secret used by GitHub Actions is not
+transferred to the gateway.
+
+Check installation:
+
+```bash
+bash /tmp/hiddify-install.sh --status
+```
+
+Remove only the read-only preview (preserves AmneziaWG and
+`/data/hiddify-native`):
+
+```bash
+bash /tmp/hiddify-install.sh --remove-readonly
+```
+
+See [panel setup and security limitations](docs/ui-preview.md).
+
 ## Planned features
 
 - Dedicated Hiddify Client page in UniFi Network > Settings > VPN.
