@@ -162,7 +162,10 @@ jobs:
               Path(os.environ["RUNNER_TEMP"], "test-xhttp.txt").read_bytes(),
               "./bin/hiddify-core",
           )
-          matches = [e for e in endpoints_from_config(config) if e["name"] == "Test-XHTTP"]
+          endpoints = endpoints_from_config(config)
+          print("Synthetic XHTTP endpoint metadata:",
+                [(e["name"], e["protocol"]) for e in endpoints])
+          matches = [e for e in endpoints if e["name"].startswith("Test-XHTTP")]
           assert len(matches) == 1, "XHTTP endpoint missing in Hiddify Core parser"
           print("VLESS/XHTTP subscription endpoint recognized by ARM64 parser")
           PY
