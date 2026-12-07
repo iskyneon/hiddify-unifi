@@ -111,7 +111,7 @@ jobs:
           )
           mkdir -p dist
           tar -C "$RUNNER_TEMP/package" -czf "dist/$BUNDLE" .
-          sha256sum "dist/$BUNDLE" > dist/SHA256SUMS
+          ( cd dist && sha256sum "$BUNDLE" > SHA256SUMS )
           # Never publish a release if archive contents cannot be reverified.
           mkdir -p "$RUNNER_TEMP/verify"
           tar -xzf "dist/$BUNDLE" -C "$RUNNER_TEMP/verify"
