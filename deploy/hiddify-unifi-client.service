@@ -1,0 +1,37 @@
+[Unit]
+Description=Hiddify UniFi experimental functional local proxy client (SOCKS5/HTTP)
+Documentation=https://github.com/iskyneon/hiddify-unifi
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=root
+Group=root
+UMask=0077
+WorkingDirectory=/data/hiddify-native/runtime
+ExecStart=/data/hiddify-native/bin/hiddify-core srun -c /data/hiddify-native/runtime/client.json
+ExecStopPost=/usr/bin/true
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+StandardOutput=null
+StandardError=null
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/data/hiddify-native/runtime
+MemoryMax=768M
+
+[Install]
+WantedBy=multi-user.target
