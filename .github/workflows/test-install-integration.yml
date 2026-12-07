@@ -109,7 +109,7 @@ jobs:
           root = Path("/data/hiddify-native/bin")
           info = json.loads((root / ".hiddify-unifi-core.json").read_text())
           assert info["distribution"] == "iskyneon/hiddify-unifi"
-          assert info["release"] == "v0.1.0-alpha.3"
+          assert info["release"] == "v0.1.0-alpha.4"
           assert info["sha256"] == hashlib.sha256((root / "hiddify-core").read_bytes()).hexdigest()
           PY
           sudo test -f /usr/share/hiddify-unifi-panel/index.html

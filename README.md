@@ -1,3 +1,34 @@
+## Experimental native UniFi VPN/PBR pilot (alpha.4)
+
+This release includes a **disabled-only** native UniFi integration flow in
+**Settings → VPN → Hiddify Client → UniFi Integration**. Administrators may:
+
+1. Stage the selected subscription server's TUN configuration and a private
+   kernel WireGuard bridge identity (no host networking changes).
+2. Choose one existing corporate LAN, preview exact UniFi changes.
+3. With explicit confirmation, create a **disabled** native WireGuard
+   VPN Client and **disabled** kill-switch PBR policy in UniFi Network.
+4. Inspect owned UniFi objects and roll them back only after exact identity,
+   state and cryptographic binding verification.
+
+**No client LAN traffic is redirected by this version**. This opt-in pilot is
+for validating real UniFi Network API object creation on the UDM Pro, not for
+production routing. Existing AWG profiles are never adopted or modified.
+
+The experimental host-native Core TUN dataplane and its fail-closed routing
+guard are implemented separately in
+[src/hiddify_unifi/native_dataplane.py](src/hiddify_unifi/native_dataplane.py).
+WS and XHTTP real WG → TUN → remote HTTPS + UDP DNS have passed
+[isolated Linux ARM64 tests](https://github.com/iskyneon/hiddify-unifi/actions/runs/47858377317).
+**Do not manually start this dataplane on a production UDM Pro.**
+The on-gateway firewall interaction, real native VPN enable/disable, PBR
+activation and reliable runtime recovery still need hardware verification.
+
+Rebuilding the native UniFi JavaScript module requires AWG's single-owner
+UI composer, currently in Amnezia UniFi v0.5.1. To view alpha.4's added
+native UI tab, re-run the Amnezia UniFi installer after updating Hiddify,
+preferably in a maintenance window.
+
 # Hiddify UniFi
 
 **Experimental native Hiddify VPN client integration for UniFi gateways.**
@@ -20,7 +51,7 @@ used to verify the one-command test installation.
 
 ## Native UniFi Network integration (AmneziaWG-cooperative)
 
-**Hiddify UniFi v0.1.0-alpha.3** includes its own React module,
+**Hiddify UniFi v0.1.0-alpha.4** includes its own React module,
 [web/native-panel.js](web/native-panel.js), with native UniFi controls.
 The module is staged in private Hiddify-owned storage and never writes
 vendor JS or AmneziaWG-owned patched assets.
@@ -47,7 +78,7 @@ process failure still needs on-device verification.
 The one-command bootstrap is [install.sh](install.sh).
 Like `amnezia-unifi`, our ARM64 binary is committed to
 [src/bin/hiddify-core](src/bin/hiddify-core), and the complete product
-is published as **[Hiddify UniFi v0.1.0-alpha.3](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.3)**.
+is published as **[Hiddify UniFi v0.1.0-alpha.4](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.4)**.
 The installer downloads one verified `.run` containing the precompiled Core,
 Python backend, HTML/CSS/JS panel and systemd services. It installs a hardened
 systemd service and the authenticated UniFi companion web panel. The client

@@ -147,7 +147,7 @@ binary, target = map(Path, sys.argv[1:])
 info = {"schema": 1, "owner": "hiddify-unifi-test",
         "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "distribution": "iskyneon/hiddify-unifi",
-        "release": "v0.1.0-alpha.3",
+        "release": "v0.1.0-alpha.4",
         "source_sha": "e2975bc3daf6a7571623637deebd9beb54fcfaba"}
 target.write_text(json.dumps(info, sort_keys=True) + "\n")
 target.chmod(0o600)
@@ -170,7 +170,7 @@ systemctl start "$PANEL"
 systemctl is-active --quiet "$PANEL"
 PYTHONPATH="$PACKAGE/lib" python3 -m hiddify_unifi.panel_routes --sync
 CHANGED=0
-echo "Hiddify UniFi v0.1.0-alpha.3 product upgraded successfully."
+echo "Hiddify UniFi v0.1.0-alpha.4 product upgraded successfully."
 echo "Core, subscriptions UI and control API updated together."
 echo "No UniFi native VPN, PBR, WAN or AmneziaWG configuration changed."
 echo "Reconnect through the browser; reload the Hiddify page without cache."

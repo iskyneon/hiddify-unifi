@@ -12,7 +12,7 @@ SERVICE="hiddify-unifi-client.service"
 UNIT="/etc/systemd/system/$SERVICE"
 NATIVE_UNIT="/etc/systemd/system/hiddify-unifi-tun@.service"
 VERSION="v6.0.0"
-PRODUCT_VERSION="0.1.0-alpha.3"
+PRODUCT_VERSION="0.1.0-alpha.4"
 SOURCE_SHA="e2975bc3daf6a7571623637deebd9beb54fcfaba"
 BUNDLED_BIN="$SOURCE/src/bin/hiddify-core"
 BUNDLED_MANIFEST="$SOURCE/src/bin/versions.json"
@@ -162,7 +162,7 @@ binary,marker=map(Path,sys.argv[1:])
 payload={"schema":1,"owner":"hiddify-unifi-test",
          "sha256":hashlib.sha256(binary.read_bytes()).hexdigest(),
          "distribution":"iskyneon/hiddify-unifi",
-         "release":"v0.1.0-alpha.3",
+         "release":"v0.1.0-alpha.4",
          "source_sha":"e2975bc3daf6a7571623637deebd9beb54fcfaba"}
 marker.write_text(json.dumps(payload)+"\n")
 marker.chmod(0o600)
