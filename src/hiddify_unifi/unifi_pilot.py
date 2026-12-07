@@ -17,7 +17,7 @@ from pathlib import Path
 import re
 from contextlib import contextmanager
 
-from .binding import staged_identity, verify_native_binding, BindingError
+from .binding import staged_identity, verify_native_binding, query_native_clients_raw, BindingError
 from .engine import slot_spec
 from .native import MAX_NATIVE_CLIENTS
 from .subscriptions import atomic_write
@@ -129,9 +129,8 @@ class NativePilot:
     def __init__(self, root: Path | str, api, udapi=None):
         self.root = Path(root)
         self.api = api
-        self.udapi = udapi or (lambda: [])
-        # For a future local panel, supply binding.query_native_clients_raw
-        # explicitly rather than receiving secret material from an HTTP client.
+        self.udapi = udapi if udapi is not None else query_native_clients_raw
+        # The default inspects real UDAPI; tests explicitly inject fake data.
 
     def _folder(self, slot: int) -> Path:
         slot_spec(slot)
@@ -295,7 +294,7 @@ class NativePilot:
                 return {"slot": slot, "state": "ready-disabled",
                         "profile_verified": True, "pbr_verified": True,
                         "pbr_kill_switch": True, "routing_enabled": False}
-            except (OSError, UnicodeError, ValueError, UnicodeDecodeError) as exc:
+            except Exception as exc:
                 # The API may have accepted an operation before the exception.
                 # Never blindly retry or auto-delete a potentially foreign ID.
                 raise ProvisionError("Provision did not complete; disabled objects may require "
