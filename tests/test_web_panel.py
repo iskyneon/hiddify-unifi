@@ -42,6 +42,19 @@ class FakeProvider:
         return {"endpoints": []}
 
 
+    def native_action(self, owner, path, body):
+        self.calls.append(("native_action", owner, path))
+        if path == "/native/stage":
+            return {"slot": 1, "state": "staged-only",
+                    "native_profile_created": False, "pbr_enabled": False}
+        if path == "/native/provision-disabled":
+            return {"slot": 1, "state": "ready-disabled",
+                    "routing_enabled": False, "pbr_kill_switch": True}
+        if path == "/native/rollback-disabled":
+            return {"slot": 1, "state": "rolled-back"}
+        return {"slot": 1, "changes_made": False}
+
+
 class UnixHTTP(http.client.HTTPConnection):
     def __init__(self, path):
         super().__init__("localhost", timeout=4)
@@ -188,6 +201,44 @@ class PanelAuthTests(unittest.TestCase):
                                         {**self.admin, **self.csrf,
                                          "X-CSRF-Token": "b" * 64},
                                         )
+        self.assertEqual(status, 403)
+
+    def test_native_pilot_requires_real_same_origin_and_csrf(self):
+        action = "/native/provision-disabled"
+        payload = {"slot": 1, "name": "Hiddify Pilot", "target_type": "NETWORK",
+                   "target_value": "a" * 24, "confirmed": True}
+        headers = {**self.admin,
+                   "X-Expected-Csrf-Token": "token",
+                   "X-Provided-Csrf-Token": "token"}
+        status, _ = self.request("POST", action, headers, payload)
+        self.assertEqual(status, 403)
+        forged = {**headers, **self.csrf, "X-Provided-Csrf-Token": "forged"}
+        status, _ = self.request("POST", action, forged, payload)
+        self.assertEqual(status, 403)
+        valid = {**headers, **self.csrf}
+        status, response = self.request("POST", action, valid, payload)
+        self.assertEqual(status, 200)
+        self.assertEqual(response["state"], "ready-disabled")
+        self.assertFalse(response["routing_enabled"])
+        self.assertEqual([x[0] for x in self.provider.calls],
+                         ["native_action"])
+
+    def test_native_stage_and_rollback_are_scoped_to_admin(self):
+        valid = {**self.admin, **self.csrf,
+                 "X-Expected-Csrf-Token": "token",
+                 "X-Provided-Csrf-Token": "token"}
+        status, response = self.request("POST", "/native/stage", valid,
+                                        {"alias": "test", "endpoint_id": "a" * 16})
+        self.assertEqual(status, 200)
+        self.assertEqual(response["state"], "staged-only")
+        self.assertFalse(response["pbr_enabled"])
+        status, response = self.request("POST", "/native/rollback-disabled", valid,
+                                        {"slot": 1, "confirmed": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(response["state"], "rolled-back")
+        status, _ = self.request("POST", "/native/stage",
+                                 {"X-UserId": "viewer", "X-UserRole": "viewer",
+                                  **self.csrf}, {"alias": "test", "endpoint_id": "a" * 16})
         self.assertEqual(status, 403)
 
     def test_static_ui_never_uses_innerhtml_to_render_untrusted_names(self):
