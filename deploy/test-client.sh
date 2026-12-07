@@ -116,6 +116,24 @@ if (info.get("schema") != 1
     raise SystemExit("Bundled Hiddify Core identity or SHA-256 verification failed")
 print("Bundled ARM64 Core SHA-256 and source revision verified")
 PY
+# Restore partial installs if the panel or client failed to initialize.
+PANEL_INSTALLED=0
+CORE_INSTALLED=0
+rollback() {
+  local error="$1"
+  if [[ "$error" != 0 ]]; then
+    echo "Installation failed; rolling back owned Hiddify files" >&2
+    if [[ "$PANEL_INSTALLED" == 1 ]]; then
+      bash "$SOURCE/deploy/preview.sh" --remove-readonly || true
+    fi
+    if [[ "$CORE_INSTALLED" == 1 ]]; then
+      systemctl disable --now "$SERVICE" 2>/dev/null || true
+      rm -f "$UNIT" "$BIN" "$MARKER"
+      systemctl daemon-reload || true
+    fi
+  fi
+}
+trap 'rollback "$?"' EXIT
 # Only own /data/hiddify-native path. No UniFi or AWG routing changes.
 install -d -m 0700 "$STATE" "$STATE/bin" "$STATE/runtime"
 CORE_INSTALLED=1
