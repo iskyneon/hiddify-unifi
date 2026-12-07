@@ -113,8 +113,8 @@ class StateProvider:
                      "native_pbr_enabled": False}
         try:
             active_slot = NativePilot(self.root, api).inspect(1)
-        except (OSError, ValueError):
-            active_slot = {"state": "manual-review"}
+        except (OSError, ValueError, AttributeError):
+            active_slot = {"state": "unavailable"}
         return {
             "native_dataplane": pilot,
             "native_pilot": active_slot,
