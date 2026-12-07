@@ -1,0 +1,74 @@
+name: Local WireGuard Bridge Integration
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/bridge-smoke.yml"
+      - "src/hiddify_unifi/bridge.py"
+      - "src/hiddify_unifi/namespace.py"
+      - "src/hiddify_unifi/routing.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wg-loopback:
+    name: Kernel WireGuard handshake across isolated namespace
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install kernel WireGuard userspace tooling
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wireguard-tools
+      - name: Simulate native UniFi VPN client to local isolated bridge
+        run: |
+          set -Eeuo pipefail
+          TEMP_WG="$(mktemp -d)"
+          cleanup() {
+            sudo ip -4 route del 10.254.244.5/32 dev unici1 2>/dev/null || true
+            sudo ip link del unici1 2>/dev/null || true
+            sudo ip netns del hidunifi 2>/dev/null || true
+            rm -rf "$TEMP_WG"
+          }
+          trap cleanup EXIT
+          umask 077
+          wg genkey > "$TEMP_WG/client.key"
+          wg pubkey < "$TEMP_WG/client.key" > "$TEMP_WG/client.pub"
+          wg genkey > "$TEMP_WG/bridge.key"
+          wg pubkey < "$TEMP_WG/bridge.key" > "$TEMP_WG/bridge.pub"
+
+          sudo env PYTHONPATH="$GITHUB_WORKSPACE/src" python3 -m hiddify_unifi.cli \
+            --home "$RUNNER_TEMP/hiddify-wg-ci" namespace prepare --confirm-experimental
+          sudo env PYTHONPATH="$GITHUB_WORKSPACE/src" python3 -m hiddify_unifi.cli \
+            --home "$RUNNER_TEMP/hiddify-wg-ci" guard arm 1 --confirm-experimental
+
+          # The host-side WG UDP socket is created before moving its device
+          # into the isolated namespace (the same mechanism used by AWG).
+          sudo ip link add hidb1 type wireguard
+          sudo wg set hidb1 private-key "$TEMP_WG/bridge.key" listen-port 53001 \
+            peer "$(cat "$TEMP_WG/client.pub")" allowed-ips 10.254.244.6/32
+          sudo ip link set hidb1 netns hidunifi
+          sudo ip -n hidunifi addr add 10.254.244.5/30 dev hidb1
+          sudo ip -n hidunifi link set hidb1 mtu 1280 up
+
+          # Simulated native UniFi WireGuard client, no default route changed.
+          sudo ip link add unici1 type wireguard
+          sudo wg set unici1 private-key "$TEMP_WG/client.key" \
+            peer "$(cat "$TEMP_WG/bridge.pub")" endpoint 127.0.0.1:53001 \
+            allowed-ips 10.254.244.5/32 persistent-keepalive 2
+          sudo ip addr add 10.254.244.6/32 dev unici1
+          sudo ip link set unici1 mtu 1280 up
+          sudo ip -4 route add 10.254.244.5/32 dev unici1
+
+          ping -c 3 -W 2 -I unici1 10.254.244.5
+          HANDSHAKE="$(sudo ip netns exec hidunifi wg show hidb1 latest-handshakes | awk '{print $2}')"
+          if [[ -z "$HANDSHAKE" || "$HANDSHAKE" == 0 ]]; then
+            echo "No kernel WireGuard handshake observed" >&2
+            exit 1
+          fi
+          sudo ip netns exec hidunifi ip -4 route show table 2401 | grep 'blackhole default'
+          echo "WG loopback-to-namespace encryption and ingress guard verified"
