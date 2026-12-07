@@ -5,6 +5,11 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/release.yml"
+      - "deploy/**"
+      - "web/**"
+      - "src/build.py"
+      - "src/hiddify_unifi/**"
+      - "tests/**"
   workflow_dispatch:
 
 permissions:
@@ -107,6 +112,7 @@ jobs:
           test -x src/bin/hiddify-core
           bash -n install.sh
           for script in deploy/*.sh; do bash -n "$script"; done
+          if grep -Fq 'json.new.$" ' deploy/upgrade-product.sh; then echo "Unexpanded shell PID in metadata upgrade" >&2; exit 1; fi
           python3 src/build.py
       - name: Verify standalone release archive includes binary, web and installer
         run: |
