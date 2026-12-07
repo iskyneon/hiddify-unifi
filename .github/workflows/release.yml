@@ -1,4 +1,4 @@
-name: Build and publish complete Hiddify UniFi product
+name: Validate complete Hiddify UniFi package
 
 on:
   push:
@@ -8,100 +8,52 @@ on:
       - "deploy/**"
       - "web/**"
       - "src/build.py"
+      - "src/bin/**"
       - "src/hiddify_unifi/**"
       - "tests/**"
+      - "pyproject.toml"
       - "scripts/create_unifi_ui_fixture.py"
   workflow_dispatch:
 
+# Public releases are promoted from the verified managed-wireguard artifact by
+# publish-managed-installer.yml. Main validation must never rebuild Core, push
+# commits or publish a different package independently.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: hiddify-unifi-product-release
+  group: hiddify-unifi-product-validation-${{ github.ref }}
   cancel-in-progress: false
-
-env:
-  VERSION: "0.1.0-alpha.5"
-  UPSTREAM_COMMIT: "e2975bc3daf6a7571623637deebd9beb54fcfaba"
-  BUNDLE: "hiddify-unifi-v0.1.0-alpha.5.run"
-  PRODUCT_TAG: "v0.1.0-alpha.5"
 
 jobs:
   product:
-    name: Build ARM64 Core, commit src/bin, test and publish all-in-one .run
+    name: Validate bundled Core, package and independent install lifecycle
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 85
+    timeout-minutes: 20
     steps:
-      - name: Checkout own complete application source
-        uses: actions/checkout@v5
-        with:
-          persist-credentials: true
-      - name: Checkout pinned upstream Hiddify Core source
-        uses: actions/checkout@v5
-        with:
-          repository: hiddify/hiddify-core
-          ref: e2975bc3daf6a7571623637deebd9beb54fcfaba
-          path: upstream
-          submodules: recursive
-          fetch-depth: 1
-      - name: Verify native ARM64 toolchain source
+      - uses: actions/checkout@v5
+      - name: Install disposable runner dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wireguard-tools
+      - name: Read current product version and verify the pinned ARM64 Core
         run: |
           set -Eeuo pipefail
-          test "$(uname -m)" = "aarch64"
-          test "$(git -C upstream rev-parse HEAD)" = "$UPSTREAM_COMMIT"
-          test -f upstream/go.mod
-          test -f src/build.py
-      - name: Setup upstream pinned Go toolchain
-        uses: actions/setup-go@v6
-        with:
-          go-version-file: upstream/go.mod
-          cache-dependency-path: upstream/go.sum
-      - name: Compile Core on Actions ARM64, never on a UniFi gateway
-        shell: bash
-        working-directory: upstream
-        env:
-          GOOS: linux
-          GOARCH: arm64
-          CGO_ENABLED: "0"
-          GOTOOLCHAIN: auto
-        run: |
-          set -Eeuo pipefail
-          TAGS="$(make -s --no-print-directory NAIVE=0 print-CLI_TAGS)"
-          go build -trimpath -tags "$TAGS,with_purego" \
-            -ldflags="-s -w -buildid= -checklinkname=0 -X github.com/hiddify/hiddify-core/v2/hcommon/constants.Version=v6.0.0" \
-            -o "$GITHUB_WORKSPACE/src/bin/hiddify-core" ./cmd/main/
-          chmod 755 "$GITHUB_WORKSPACE/src/bin/hiddify-core"
-      - name: Validate binary and record source provenance
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          file src/bin/hiddify-core | grep -q 'ARM aarch64'
-          src/bin/hiddify-core version
-          cp upstream/LICENSE.md src/bin/LICENSE-HIDDIFY-CORE.md
-          cat > src/bin/BUILD-INFO.txt <<EOF
-          Built by iskyneon/hiddify-unifi GitHub Actions
-          Source: https://github.com/hiddify/hiddify-core
-          Source tag: v6.0.0
-          Source SHA: $UPSTREAM_COMMIT
-          Target: linux/arm64
-          Build type: native pure-Go (NAIVE=0)
-          Product release: v$VERSION
-          EOF
           python3 - <<'PY'
+          import hashlib, json, os, tomllib
           from pathlib import Path
-          import json, hashlib
-          meta = Path("src/bin/versions.json")
-          data = json.loads(meta.read_text())
-          binary = Path("src/bin/hiddify-core")
-          item = data["components"]["hiddify-core"]
-          assert item["source_commit"] == "e2975bc3daf6a7571623637deebd9beb54fcfaba"
-          item["binary_sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
-          item["product_release"] = "v0.1.0-alpha.5"
-          item["bundled"] = True
-          data["architecture"] = "linux/arm64"
-          meta.write_text(json.dumps(data, indent=2) + "\n")
-          print("PASS: committed binary provenance and SHA-256 manifest")
+          version = tomllib.loads(Path('pyproject.toml').read_text())['project']['version']
+          metadata = json.loads(Path('src/bin/versions.json').read_text())
+          binary = Path('src/bin/hiddify-core')
+          expected = metadata['components']['hiddify-core']['binary_sha256']
+          assert hashlib.sha256(binary.read_bytes()).hexdigest() == expected
+          with open(os.environ['GITHUB_ENV'], 'a') as output:
+              output.write(f'VERSION={version}\nBUNDLE=hiddify-unifi-v{version}.run\n')
+          print('PASS: existing Core matches committed provenance')
           PY
+          test "$(uname -m)" = "aarch64"
+          test -x src/bin/hiddify-core
+          src/bin/hiddify-core version
       - name: Run source and frontend tests
         run: |
           set -Eeuo pipefail
@@ -188,44 +140,3 @@ jobs:
           test ! -f /etc/systemd/system/hiddify-unifi-tun@.service
           test ! -f /data/hiddify-native/bin/hiddify-core
           echo "PASS: complete .run natively installs without Amnezia; removal restores exact stock UI and nginx"
-      - name: Commit verified ARM64 binary into src/bin
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f src/bin/hiddify-core src/bin/versions.json \
-            src/bin/LICENSE-HIDDIFY-CORE.md src/bin/BUILD-INFO.txt
-          if ! git diff --cached --quiet; then
-            git commit -m "Build verified ARM64 Core for Hiddify UniFi v$VERSION"
-            git fetch --no-tags --deepen=40 origin main
-            # Rebase over concurrent documentation/CI changes, never over
-            # changed application code that would invalidate this .run.
-            if ! git diff --quiet "$GITHUB_SHA" origin/main -- \
-              deploy web src/hiddify_unifi src/build.py install.sh; then
-              echo "Application changed while building: refusing stale release" >&2
-              exit 1
-            fi
-            git rebase origin/main
-            git push origin HEAD:main
-          fi
-          echo "RELEASE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
-      - name: Publish one complete Hiddify UniFi versioned release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -Eeuo pipefail
-          if gh release view "$PRODUCT_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Product release tag already exists; refusing to overwrite." >&2
-            exit 1
-          fi
-          gh release create "$PRODUCT_TAG" \
-            "dist/$BUNDLE" "dist/hiddify-unifi-v$VERSION.sha256" \
-            "src/bin/versions.json" \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$RELEASE_SHA" \
-            --title "Hiddify UniFi v$VERSION" \
-            --notes-file docs/releases/v0.1.0-alpha.5.md \
-            --prerelease
-          echo "Published complete Hiddify UniFi product release from committed source and binaries."
-

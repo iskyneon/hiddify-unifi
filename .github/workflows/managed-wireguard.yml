@@ -5,6 +5,8 @@ on:
     branches: [managed-native-connections]
     paths:
       - ".github/workflows/managed-wireguard.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/published-installer.yml"
       - "scripts/test_managed_wireguard.py"
       - "scripts/test_policy_dataplane.sh"
       - "scripts/test_policy_route_listener.py"

@@ -1,10 +1,6 @@
 name: Verify Published Hiddify UniFi One-Command Installer (ARM64)
 
 on:
-  workflow_run:
-    workflows: ["Build and publish complete Hiddify UniFi product"]
-    types: [completed]
-    branches: [main]
   release:
     types: [published]
   workflow_dispatch:
@@ -14,86 +10,15 @@ permissions:
 
 jobs:
   public-release:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.release.tag_name || github.event.workflow_run.head_sha || github.ref }}
-      - name: Simulate stock UniFi Network 11.1.61 without Amnezia
-        shell: bash
+          ref: ${{ github.event.release.tag_name || github.ref }}
+      - name: Install disposable runner dependencies
         run: |
-          set -Eeuo pipefail
-          sudo groupadd -f nginx
-          test ! -e /data/awg-native
-          sudo python3 scripts/create_unifi_ui_fixture.py create --root / \
-            --snapshot "$RUNNER_TEMP/unifi-ui-originals"
-          mkdir -p "$RUNNER_TEMP/fake-bin"
-          cat > "$RUNNER_TEMP/fake-bin/systemctl" <<'SH'
-          #!/bin/sh
-          case "$1" in
-            is-enabled) exit 1 ;;
-            is-active)
-              if [ "$3" = "hiddify-unifi-client.service" ] || [ "$3" = "hiddify-unifi-tun@1.service" ]; then exit 3; fi
-              exit 0 ;;
-            *) exit 0 ;;
-          esac
-          SH
-          cat > "$RUNNER_TEMP/fake-bin/nginx" <<'SH'
-          #!/bin/sh
-          test "$1" = "-t"
-          SH
-          cat > "$RUNNER_TEMP/fake-bin/ubios-udapi-client" <<'SH'
-          #!/bin/sh
-          printf '[]\n'
-          SH
-          chmod 755 "$RUNNER_TEMP/fake-bin/"*
-          echo "MOCK_PATH=$RUNNER_TEMP/fake-bin:$PATH" >> "$GITHUB_ENV"
-      - name: Download published complete release and install using exact public command
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          sudo env PATH="$MOCK_PATH" sh install.sh --install-test
-          sudo test -x /data/hiddify-native/bin/hiddify-core
-          sudo python3 scripts/create_unifi_ui_fixture.py installed --root / \
-            --snapshot "$RUNNER_TEMP/unifi-ui-originals"
-          sudo test -f /usr/share/hiddify-unifi-panel/index.html
-          sudo test -f /etc/systemd/system/hiddify-unifi-panel.service
-          sudo test -f /etc/systemd/system/hiddify-unifi-tun@.service
-          sudo test -f /data/hiddify-native/ui/native-panel.js
-          sudo python3 - <<'PY'
-          import hashlib,json
-          from pathlib import Path
-          marker=json.loads(Path('/data/hiddify-native/bin/.hiddify-unifi-core.json').read_text())
-          binary=Path('/data/hiddify-native/bin/hiddify-core')
-          assert marker['release']=='v0.1.0-alpha.5'
-          assert marker['sha256']==hashlib.sha256(binary.read_bytes()).hexdigest()
-          print('PASS: public release installed the verified ARM64 binary and native UI')
-          PY
-      - name: Replace an older embedded UI using the published complete installer
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          sudo env PATH="$MOCK_PATH" python3 scripts/create_unifi_ui_fixture.py legacy-ui --root / \
-            --snapshot "$RUNNER_TEMP/unifi-ui-originals"
-          sudo env PATH="$MOCK_PATH" sh install.sh --upgrade-test
-          sudo python3 scripts/create_unifi_ui_fixture.py installed --root / \
-            --snapshot "$RUNNER_TEMP/unifi-ui-originals"
-          sudo test -f /data/hiddify-native/ui/native-panel.json
-          sudo test -f /usr/share/hiddify-unifi-panel/app.js
-          echo "PASS: public installer upgraded complete application safely"
-      - name: Uninstall the public product and verify exact stock UI restoration
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          sudo env PATH="$MOCK_PATH" sh install.sh --remove-test
-          test ! -f /etc/systemd/system/hiddify-unifi-client.service
-          test ! -f /etc/systemd/system/hiddify-unifi-panel.service
-          test ! -f /etc/systemd/system/hiddify-unifi-tun@.service
-          test ! -f /data/hiddify-native/bin/hiddify-core
-          sudo python3 scripts/create_unifi_ui_fixture.py restored --root / \
-            --snapshot "$RUNNER_TEMP/unifi-ui-originals"
-          test -d /data/hiddify-native
-          echo "PASS: public .run install/upgrade/uninstall works natively without Amnezia"
-
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wireguard-tools
+      - name: Verify the version-pinned public installer and upgrade lifecycle
+        run: bash scripts/test_public_managed_installer.sh
