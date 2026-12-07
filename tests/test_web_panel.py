@@ -106,7 +106,7 @@ class PanelAuthTests(unittest.TestCase):
     def test_same_origin_and_csrf_both_required_for_plan(self):
         payload = {"slot": 1, "name": "Preview", "target_type": "NETWORK",
                    "target_value": "a" * 24}
-        status, _ = self.request("POST", "/plan", self.admin, payload)
+        status, _ = self.request("POST", "/plan", self.admin)
         self.assertEqual(status, 403)
         status, _ = self.request("GET", "/state", self.admin)
         self.assertEqual(status, 200)
@@ -116,11 +116,11 @@ class PanelAuthTests(unittest.TestCase):
         status, _ = self.request("POST", "/plan",
                                   {**self.admin, **self.csrf,
                                    "Origin": "https://evil.example.org",
-                                   "X-CSRF-Token": token}, payload)
+                                   "X-CSRF-Token": token})
         self.assertEqual(status, 403)
         status, _ = self.request("POST", "/plan",
                                   {**self.admin, **self.csrf,
-                                   "X-CSRF-Token": "bad-token"}, payload)
+                                   "X-CSRF-Token": "bad-token"})
         self.assertEqual(status, 403)
         status, body = self.request("POST", "/plan",
                                     {**self.admin, **self.csrf, "X-CSRF-Token": token}, payload)
