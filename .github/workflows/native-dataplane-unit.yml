@@ -1,0 +1,29 @@
+name: Host-Native Dataplane Pilot Unit Tests
+on:
+  push:
+    branches: [native-gateway-pilot]
+    paths:
+      - ".github/workflows/native-dataplane-unit.yml"
+      - "src/hiddify_unifi/native_dataplane.py"
+      - "tests/test_native_dataplane.py"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-tests:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Test fail-closed native host routing operations
+        run: |
+          PYTHONPATH=src python3 -m unittest -v tests.test_native_dataplane
+          PYTHONPATH=src python3 -m unittest discover -s tests -q
+          python3 -m compileall -q src/hiddify_unifi
+          test ! -f /tmp/hiddify-unifi-generated-marker
