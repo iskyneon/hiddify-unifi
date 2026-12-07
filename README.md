@@ -1,6 +1,8 @@
 # Hiddify UniFi
 
-![Hiddify UniFi panel](assets/panel.png)
+![Hiddify UniFi panel](assets/panel.gif)
+
+The product tour uses illustrative data. [Download the HTML demo and screenshots](assets/panel-tour.zip).
 
 **Native Hiddify VPN client integration for UniFi gateways.**
 

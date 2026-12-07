@@ -1,0 +1,41 @@
+name: Render native panel product tour
+
+on:
+  push:
+    branches: [docs-panel-tour]
+    paths:
+      - "assets/demo/**"
+      - "scripts/render_panel_tour.js"
+      - "scripts/assemble_panel_gif.py"
+      - ".github/workflows/panel-tour.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install presentation renderer
+        run: |
+          npm install --prefix "$RUNNER_TEMP/ui-runtime" --no-audit --no-fund react@18.3.1 react-dom@18.3.1 playwright@1.56.1
+          node "$RUNNER_TEMP/ui-runtime/node_modules/playwright/cli.js" install --with-deps chromium
+          python3 -m pip install Pillow==11.3.0
+      - name: Capture the offline HTML scenes and assemble the GIF
+        env:
+          NODE_PATH: ${{ runner.temp }}/ui-runtime/node_modules
+        run: |
+          node scripts/render_panel_tour.js
+          python3 scripts/assemble_panel_gif.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hiddify-panel-tour
+          path: dist/panel-tour/
+          retention-days: 30
