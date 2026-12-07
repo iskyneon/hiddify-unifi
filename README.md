@@ -255,5 +255,3 @@ See [Development](docs/development.md) for source setup, package builds and test
 - [Hiddify Core](https://github.com/hiddify/hiddify-core)
 - [Hiddify sing-box](https://github.com/hiddify/hiddify-sing-box)
 - [Amnezia UniFi](https://github.com/iskyneon/amnezia-unifi)
-
-Independent community project, not affiliated with Ubiquiti or Hiddify.
