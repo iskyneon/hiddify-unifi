@@ -142,10 +142,14 @@ CI checks independent native UI install/update/removal without AmneziaWG,
 shared-owner synchronization, authentication, UI confirmation behavior,
 UUID/ObjectId API compatibility and disabled-object transaction safeguards.
 
-The [release workflow](../.github/workflows/release.yml) builds Core on ARM64
-and checks installation on a simulated UniFi filesystem. The
+The [main package validation](../.github/workflows/release.yml) verifies the
+committed ARM64 Core and checks installation on a simulated UniFi filesystem.
+The [managed WireGuard workflow](../.github/workflows/managed-wireguard.yml)
+checks the actual native traffic path and builds the release candidate. The
+[publication workflow](../.github/workflows/publish-managed-installer.yml)
+promotes that exact tested artifact and checks the public installer. The
 [published installer workflow](../.github/workflows/published-installer.yml)
-then downloads and checks the public release.
+can repeat the same public checks for an explicitly published release.
 
 [Live WG → TUN transport tests](../.github/workflows/live-wg-tun.yml) run on
 disposable ARM64 Linux runners. They do not establish native VPN/PBR

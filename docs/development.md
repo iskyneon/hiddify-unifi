@@ -110,6 +110,11 @@ The package includes the Core, application, web assets and deployment scripts;
 development tests are excluded. Product installation performs compatibility
 and ownership checks on the target gateway.
 
+The [main package workflow](../.github/workflows/release.yml) validates the
+committed Core, current package version and independent installation lifecycle
+with read-only repository permissions. It does not rebuild Core or create a
+release.
+
 The normal release path uses the package job after the managed WireGuard,
 candidate and browser gates. The [publication workflow](../.github/workflows/publish-managed-installer.yml)
 checks the source commit, successful run, immutable artifact identity and
