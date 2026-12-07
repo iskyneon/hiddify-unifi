@@ -7,19 +7,21 @@ umask 077
 
 REPO="iskyneon/hiddify-unifi"
 BRANCH="main"
-MODE="${1:---install-readonly}"
+MODE="${1:---install-test}"
 
 usage() {
     cat <<'HELP'
-Hiddify UniFi - experimental read-only preview
+Hiddify UniFi - functional test client and web UI
 Usage:
-  bash install.sh                        Install read-only web panel
-  bash install.sh --install-readonly     Same as above
+  bash install.sh                        Install functional test client + web UI
+  bash install.sh --install-test         Functional Core + web UI, no gateway PBR
+  bash install.sh --remove-test          Remove test client + UI, keep subscriptions
+  bash install.sh --install-readonly     Old read-only preview only
   bash install.sh --check                Run tests without installation
   bash install.sh --status               Inspect installed preview
   bash install.sh --remove-readonly      Remove preview, preserving data
 
-This is NOT a VPN/PBR installer. No native Settings > VPN tab is created.
+Test client connects through localhost SOCKS5. Native LAN PBR is not enabled.
 HELP
 }
 if [[ "$#" -gt 1 ]]; then
@@ -27,11 +29,12 @@ if [[ "$#" -gt 1 ]]; then
     exit 2
 fi
 case "$MODE" in
-    --install-readonly|--check|--status|--remove-readonly) ;;
+    --install-test|--remove-test|--install-readonly|--check|--status|--remove-readonly) ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
 esac
-if [[ "$MODE" == --install-readonly || "$MODE" == --remove-readonly ]]; then
+if [[ "$MODE" == --install-readonly || "$MODE" == --remove-readonly ||
+      "$MODE" == --install-test || "$MODE" == --remove-test ]]; then
     if [[ "$(id -u)" != 0 ]]; then
         echo "This operation must run as root on the UniFi gateway." >&2
         exit 1
@@ -68,6 +71,7 @@ tar -xzf "$WORK/repo.tar.gz" -C "$WORK/source" --strip-components=1
 # Strictly require the expected source tree and locally owned installer.
 for path in \
     deploy/preview.sh \
+    deploy/test-client.sh \
     deploy/hiddify-unifi-nginx.conf \
     deploy/hiddify-unifi-panel.service \
     src/hiddify_unifi/web_panel.py \
@@ -84,4 +88,12 @@ done
 printf 'Mode: %s\n' "$MODE"
 # The source installer validates UniFi host prerequisites before touching
 # nginx or systemd, and leaves AmneziaWG and native VPN/PBR objects alone.
-bash "$WORK/source/deploy/preview.sh" "$MODE"
+if [[ "$MODE" == --install-test ]]; then
+    bash "$WORK/source/deploy/test-client.sh" --install
+elif [[ "$MODE" == --remove-test ]]; then
+    bash "$WORK/source/deploy/test-client.sh" --remove
+elif [[ "$MODE" == --status ]]; then
+    bash "$WORK/source/deploy/test-client.sh" --status
+else
+    bash "$WORK/source/deploy/preview.sh" "$MODE"
+fi
