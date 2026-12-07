@@ -34,7 +34,10 @@ def object_id(value: object) -> str:
 def extract_list(value: object, source: str) -> list:
     """UniFi v1 returns {data:[...]}; v2 often returns a bare list."""
     if isinstance(value, dict):
-        if value.get("meta", {}).get("rc") == "error":
+        meta = value.get("meta")
+        if meta is not None and not isinstance(meta, dict):
+            raise UniFiAPIError("Unexpected UniFi response metadata")
+        if isinstance(meta, dict) and meta.get("rc") == "error":
             raise UniFiAPIError("UniFi rejected the read")
         value = value.get("data")
     if not isinstance(value, list) or len(value) > 5000 or any(
@@ -45,7 +48,10 @@ def extract_list(value: object, source: str) -> list:
 
 def extract_created(value: object, source: str) -> dict:
     if isinstance(value, dict) and "data" in value:
-        if value.get("meta", {}).get("rc") == "error":
+        meta = value.get("meta")
+        if meta is not None and not isinstance(meta, dict):
+            raise UniFiAPIError("Unexpected UniFi response metadata")
+        if isinstance(meta, dict) and meta.get("rc") == "error":
             raise UniFiAPIError("UniFi rejected the operation")
         value = value["data"]
     if isinstance(value, list):
@@ -56,6 +62,46 @@ def extract_created(value: object, source: str) -> dict:
         raise UniFiAPIError("Unexpected UniFi " + source + " creation response")
     object_id(value.get("_id"))
     return value
+
+
+def validate_disabled_payload(resource: str, payload: dict) -> None:
+    """Second line of defense: even adapter misuse cannot enable traffic."""
+    if not isinstance(payload, dict) or payload.get("enabled") is not False:
+        raise UniFiAPIError("UniFi pilot requires a disabled configuration")
+    if resource == "networks":
+        filename = payload.get("wireguard_client_configuration_filename")
+        config = payload.get("wireguard_client_configuration_file")
+        if (payload.get("purpose") != "vpn-client"
+                or payload.get("vpn_type") != "wireguard-client"
+                or payload.get("wireguard_client_mode") != "file"
+                or not isinstance(filename, str)
+                or not re.fullmatch(r"hiddify-unifi-[1-4]\.conf", filename)
+                or not isinstance(config, str) or not 1 <= len(config) <= 65536):
+            raise UniFiAPIError("Only disabled owned native WireGuard clients may be created")
+    elif resource == "routes":
+        marker = payload.get("description")
+        targets = payload.get("target_devices")
+        if (not isinstance(marker, str)
+                or not re.fullmatch(r"hiddify-unifi-s[1-4]-pbr", marker)
+                or payload.get("kill_switch_enabled") is not True
+                or payload.get("matching_target") != "INTERNET"
+                or not isinstance(targets, list) or len(targets) != 1):
+            raise UniFiAPIError("Only disabled, kill-switched targeted PBR may be created")
+        try:
+            object_id(payload.get("network_id"))
+        except UniFiAPIError as exc:
+            raise UniFiAPIError("Invalid native VPN target identifier") from exc
+        target = targets[0]
+        if not isinstance(target, dict) or target.get("type") not in ("NETWORK", "CLIENT"):
+            raise UniFiAPIError("PBR requires exactly one explicit LAN or client")
+        if target["type"] == "NETWORK":
+            object_id(target.get("network_id"))
+        elif (not isinstance(target.get("client_mac"), str)
+              or not re.fullmatch(r"[a-fA-F0-9]{2}(:[a-fA-F0-9]{2}){5}",
+                                  target["client_mac"])):
+            raise UniFiAPIError("Invalid explicit PBR client")
+    else:
+        raise UniFiAPIError("Unsupported local UniFi pilot resource")
 
 
 class LocalUniFiAPI:
@@ -136,9 +182,11 @@ class LocalUniFiAPI:
         return extract_list(self._request("GET", "routes"), "traffic route")
 
     def create_network(self, payload: dict) -> dict:
+        validate_disabled_payload("networks", payload)
         return extract_created(self._request("POST", "networks", payload), "network")
 
     def create_route(self, payload: dict) -> dict:
+        validate_disabled_payload("routes", payload)
         return extract_created(self._request("POST", "routes", payload), "traffic route")
 
     def delete_network(self, identifier: str) -> None:
