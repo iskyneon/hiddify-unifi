@@ -32,11 +32,11 @@ def verify_binary():
 
 def tar_payload() -> bytes:
     output = io.BytesIO()
+    # Only runtime app components: never ship the unit-test suite,
+    # build tools or GitHub Actions files onto the customer's gateway.
     paths = [
         ROOT / "src/hiddify_unifi", ROOT / "src/bin",
-        ROOT / "deploy", ROOT / "web", ROOT / "tests",
-        ROOT / "src/build.py", ROOT / "install.sh",
-        ROOT / ".github/workflows", ROOT / "scripts/product_loader.sh.in",
+        ROOT / "deploy", ROOT / "web",
     ]
     with tarfile.open(fileobj=output, mode="w:gz") as archive:
         for path in paths:
