@@ -28,12 +28,36 @@ TABLE = "100"
 RULE = "100"
 WG_PORT = 53001
 HEALTH_PORT = 53101
+STAGE = "preflight"
 ENV = {key: value for key, value in os.environ.items()
        if key != "HIDDIFY_SUBSCRIPTION_URL" and "proxy" not in key.lower()}
 
 
 class ProofError(Exception):
     pass
+
+
+def stage(name):
+    global STAGE
+    STAGE = name
+
+
+def report_failure(error):
+    """Report code locations only: no values, source lines or exception text."""
+    safe = lambda value: re.sub(r"[^a-zA-Z0-9_.<>:-]", "_", value)
+    print("FAIL: stage=" + safe(STAGE) + " exception=" + safe(type(error).__name__),
+          file=sys.stderr, flush=True)
+    seen = set()
+    while error is not None and id(error) not in seen and len(seen) < 8:
+        seen.add(id(error))
+        print("TRACE: exception=" + safe(type(error).__name__), file=sys.stderr, flush=True)
+        frame = error.__traceback__
+        while frame is not None:
+            code = frame.tb_frame.f_code
+            print("TRACE: " + safe(Path(code.co_filename).name) + ":" + str(frame.tb_lineno)
+                  + " " + safe(code.co_name), file=sys.stderr, flush=True)
+            frame = frame.tb_next
+        error = error.__cause__ or error.__context__
 
 
 def run(argv, *, check=True, timeout=10):
@@ -98,6 +122,7 @@ def classify(log):
 
 
 def observe(directory, core, config, *, name, policy_only):
+    stage(name + ":prepare-files")
     namespace = "hpl" + os.urandom(5).hex()
     created = False
     process = None
@@ -108,23 +133,38 @@ def observe(directory, core, config, *, name, policy_only):
     private_file(path, json.dumps(config).encode())
     private_file(log, b"")
     try:
+        stage(name + ":create-namespace")
         run(["ip", "netns", "add", namespace])
         created = True
         prefix = ["ip", "-n", namespace]
+        stage(name + ":configure-interfaces")
         run([*prefix, "link", "set", "lo", "up"])
         run([*prefix, "link", "add", "wan0", "type", "dummy"])
         run([*prefix, "addr", "add", "192.0.2.2/24", "dev", "wan0"])
         run([*prefix, "link", "set", "wan0", "up"])
+        stage(name + ":configure-routes")
         if policy_only:
             run([*prefix, "route", "add", "table", TABLE, "default", "via", "192.0.2.1", "dev", "wan0", "onlink"])
             run([*prefix, "rule", "add", "priority", RULE, "lookup", TABLE])
         else:
             run([*prefix, "route", "add", "default", "via", "192.0.2.1", "dev", "wan0"])
+        stage(name + ":read-main-default")
         main_default = bool(json.loads(run([*prefix, "-j", "route", "show", "table", "main", "default"]).stdout))
-        custom_default = bool(json.loads(run([*prefix, "-j", "route", "show", "table", TABLE, "default"], check=False).stdout or b"[]"))
+        stage(name + ":read-custom-default")
+        custom = run([*prefix, "-j", "route", "show", "table", TABLE, "default"], check=False)
+        # A missing FIB table may emit a partial '[' before ip exits nonzero.
+        # It is expected only in the main-default control; do not JSON-parse it.
+        if custom.returncode:
+            if policy_only:
+                raise ProofError("The expected custom routing table is unavailable")
+            custom_default = False
+        else:
+            custom_default = bool(json.loads(custom.stdout))
+        stage(name + ":verify-selected-route")
         selected_route = json.loads(run([*prefix, "-j", "route", "get", "198.51.100.1"]).stdout)
         if main_default == policy_only or custom_default != policy_only or selected_route[0].get("dev") != "wan0":
             raise ProofError("Disposable policy-route fixture did not match its requested layout")
+        stage(name + ":start-core")
         output = log.open("wb")
         process = subprocess.Popen(
             ["ip", "netns", "exec", namespace, "setpriv", "--bounding-set=-all,+net_raw", "--no-new-privs",
@@ -134,6 +174,7 @@ def observe(directory, core, config, *, name, policy_only):
         # Observe beyond initial startup: NetworkPause may asynchronously close
         # WG after the mixed TCP listener has already become available.
         samples = []
+        stage(name + ":sample-listeners")
         until = time.monotonic() + 8
         while time.monotonic() < until:
             if process.poll() is not None:
@@ -145,10 +186,12 @@ def observe(directory, core, config, *, name, policy_only):
         last = samples[-8:]
         tcp = live and len(last) == 8 and all(item[0] for item in last)
         udp = live and len(last) == 8 and all(item[1] for item in last)
+        stage(name + ":connect-mixed-listener")
         tcp_connect = live and run(
             ["ip", "netns", "exec", namespace, sys.executable, "-c",
              "import socket; socket.create_connection(('127.0.0.1',53101),timeout=1).close()"],
             check=False, timeout=3).returncode == 0
+        stage(name + ":classify-observation")
         observed = {"case": name, "main_default": main_default, "custom_default": custom_default,
                     "process_live": live, "cap_net_raw_only": live and capability_check(process.pid),
                     "tcp53101": tcp, "tcp53101_connect": tcp_connect,
@@ -158,6 +201,8 @@ def observe(directory, core, config, *, name, policy_only):
         print(json.dumps(observed, sort_keys=True), flush=True)
         return observed
     finally:
+        if sys.exc_info()[0] is None:
+            stage(name + ":cleanup")
         if process is not None:
             if process.poll() is None:
                 process.terminate()
@@ -175,10 +220,12 @@ def observe(directory, core, config, *, name, policy_only):
 
 
 def main():
+    stage("preflight")
     if (os.geteuid() != 0 or os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("HIDDIFY_DISPOSABLE_CI") != "1"
             or platform.machine() not in {"aarch64", "arm64"}):
         raise ProofError("This reproduction requires a disposable GitHub ARM64 runner")
+    stage("locate-bundled-core")
     workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
     core = workspace / "src" / "bin" / "hiddify-core"
     pinned = json.loads((core.parent / "versions.json").read_text())["components"]["hiddify-core"]["binary_sha256"]
@@ -187,20 +234,26 @@ def main():
     if not os.access(core, os.X_OK):
         raise ProofError("The bundled Core must be executable")
     os.umask(0o077)
+    stage("snapshot-host-routes")
     before = routes_snapshot()
     parsed = {"outbounds": [{"type": "vless", "tag": "policy-route-fixture",
                             "server": "198.51.100.1", "server_port": 443,
                             "uuid": "11111111-1111-4111-8111-111111111111"}]}
-    baseline = json.loads(render(parsed, endpoints_from_config(parsed)[0]["id"], 1, new_identity(1))["config"])
+    stage("generate-synthetic-wireguard-identity")
+    identity = new_identity(1)
+    stage("render-synthetic-configuration")
+    baseline = json.loads(render(parsed, endpoints_from_config(parsed)[0]["id"], 1, identity)["config"])
     candidate = copy.deepcopy(baseline)
     candidate["route"]["default_interface"] = "lo"
     candidate["outbounds"][0]["inet4_bind_address"] = "0.0.0.0"
     try:
+        stage("create-private-fixture-directory")
         with tempfile.TemporaryDirectory(prefix="hiddify-policy-route-", dir="/tmp") as temp:
             directory = Path(temp)
             control = observe(directory, core, baseline, name="main-default-control", policy_only=False)
             broken = observe(directory, core, baseline, name="policy-only-production", policy_only=True)
             fixed = observe(directory, core, candidate, name="policy-only-candidate", policy_only=True)
+        stage("assert-comparison-results")
         for result in (control, broken, fixed):
             if not all(result[key] for key in ("process_live", "cap_net_raw_only", "tcp53101", "tcp53101_connect")):
                 raise ProofError("A comparison case did not retain the bounded Core process and mixed listener")
@@ -211,6 +264,8 @@ def main():
         if not fixed["udp53001"] or fixed["log"]["missing default interface"]:
             raise ProofError("The candidate did not retain WG without a main-table default")
     finally:
+        if sys.exc_info()[0] is None:
+            stage("verify-host-routes-unchanged")
         if routes_snapshot() != before:
             raise ProofError("Host routes or policy rules changed during the isolated reproduction")
     print("PASS: policy-only production pauses WG while mixed remains live; explicit local default restores the WG listener", flush=True)
@@ -222,8 +277,6 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (ProofError, OSError, ValueError, KeyError) as error:
-        # Only our fixed messages are safe; dependency exceptions may contain
-        # filenames or command details, so do not print their arbitrary text.
-        print("FAIL: " + (str(error) if isinstance(error, ProofError) else "Reproduction setup or observation failed"), file=sys.stderr, flush=True)
+    except Exception as error:
+        report_failure(error)
         sys.exit(1)
