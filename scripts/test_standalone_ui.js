@@ -1,7 +1,8 @@
 "use strict";
 // Exercise the distributed browser script against its real HTML and a small DOM.
 const fs=require("node:fs"),vm=require("node:vm"),path=require("node:path");
-const {assert,settle,timers,fakeAPI,visibleText,behaviorSuite}=require("./ui_test_support");
+const {assert,settle,timers,fakeAPI,memoryStorage,visibleText,behaviorSuite}=require("./ui_test_support");
+const {webcrypto}=require("node:crypto");
 const root=path.resolve(__dirname,"..");
 const html=fs.readFileSync(path.join(root,"web/index.html"),"utf8");
 function nodes(root){return [root,...(root.children||[]).filter(item=>typeof item==="object").flatMap(nodes)]}
@@ -44,27 +45,32 @@ function documentFromHTML(){
   return document;
 }
 async function harness(state){
-  const document=documentFromHTML(),api=fakeAPI(state),clock=timers(),events={};let alive=true,dispatchError;
+  const document=documentFromHTML(),api=fakeAPI(state),clock=timers(),events={},storage=memoryStorage();let alive=true,dispatchError,storageBlocked=false;
+  const location={origin:"https://gateway.test",pathname:"/proxy/network/hiddify-native/ui",hash:""};
   async function finish(){await settle();if(dispatchError)throw dispatchError}
   const $=id=>{const node=document.getElementById(id);assert.ok(node,"HTML element "+id);return node};
-  const context={console,document,fetch:api.fetch,AbortController,URL,location:{origin:"https://gateway.test"},...clock,
+  const context={console,document,fetch:api.fetch,AbortController,URL,location,crypto:webcrypto,...clock,
     Option:function(label,value){const option=document.createElement("option");option.textContent=label;option.value=value;return option},
     window:{addEventListener:(event,handler)=>{events[event]=handler}}};
+  Object.defineProperty(context,"localStorage",{get(){if(storageBlocked)throw Error("Browser storage is disabled");return storage}});
   vm.runInNewContext(fs.readFileSync(path.join(root,"web/app.js"),"utf8"),context,{filename:"app.js"});
-  const fields={"Connection name":"connection-name",Subscription:"connection-subscription",Server:"connection-endpoint","Enable connection":"connection-enabled","Subscription name":"subscription-alias","HTTPS subscription URL":"subscription-url"};
-  const driver={api,clock,settle:finish,
+  const fields={"Connection name":"connection-name",Subscription:"connection-subscription",Server:"connection-endpoint","Enable connection":"connection-enabled","Subscription name":"subscription-alias","HTTPS subscription URL":"subscription-url",Search:"policy-search","Current interface":"policy-source",Action:"policy-operation","Destination VPN":"policy-target"};
+  const fieldNode=label=>fields[label]?$(fields[label]):nodes(document.root).find(node=>visible(node)&&node.attributes["aria-label"]===label);
+  const driver={api,clock,storage,location,kind:"standalone",storageUnavailable:value=>{storageBlocked=value},settle:finish,
     text:()=>text(nodes(document.root).find(node=>node.tagName==="body")),
     activeTab:()=>document.querySelectorAll("[data-tab]").find(node=>node.attributes["aria-current"]==="page")?.dataset.tab,
     card(slot){const node=nodes($("connection-cards")).find(node=>node.dataset.connection===String(slot));assert.ok(node,"connection card "+slot);return text(node)},
-    field(label){const node=$(fields[label]);return {value:node.value,checked:node.checked,disabled:node.disabled,options:node.children.filter(item=>item.tagName==="option").map(item=>String(item.value))}},
-    async change(label,value){const node=$(fields[label]);assert.ok(!node.disabled,"enabled field "+label);node.value=value;node.fire(node.tagName==="select"?"change":"input").catch(error=>{dispatchError=error});await finish()},
-    async check(label,value){const node=$(fields[label]);assert.ok(!node.disabled,"enabled checkbox "+label);node.checked=value;await node.fire("change");await settle()},
+    field(label){const node=fieldNode(label);assert.ok(node,"field "+label);return {value:node.value,checked:node.checked,disabled:node.disabled,options:node.children.filter(item=>item.tagName==="option").map(item=>String(item.value))}},
+    async change(label,value){const node=fieldNode(label);assert.ok(node&&!node.disabled,"enabled field "+label);node.value=value;node.fire(node.tagName==="select"?"change":"input").catch(error=>{dispatchError=error});await finish()},
+    async check(label,value){const node=fieldNode(label);assert.ok(node&&!node.disabled,"enabled checkbox "+label);node.checked=value;await node.fire("change");await settle()},
     button(label,slot){const scope=slot==null?document.root:nodes($("connection-cards")).find(node=>node.dataset.connection===String(slot));
       const node=scope&&nodes(scope).find(node=>node.tagName==="button"&&visible(node)&&text(node)===label);if(!node)return null;
       return {disabled:node.disabled,invoke:async()=>{if(node.handlers.click)return node.fire("click");if(node.type==="submit"){let form=node.parent;while(form&&form.tagName!=="form")form=form.parent;assert.ok(form);return form.fire("submit")}throw Error("No button action: "+label)}};
     },
     async click(label,slot){const button=this.button(label,slot);assert.ok(button,"button "+label);assert.ok(!button.disabled,"enabled button "+label);await button.invoke();await settle()},
     policyLink(){return $("policy-editor-link").hidden?null:$("policy-editor-link").attributes.href||null},
+    policyRow(id){const row=nodes($("policy-rows")).find(node=>node.dataset.policy===id);return row?text(row):null},
+    reviewText(){return $("policy-preview").hidden?"":text($("policy-preview"))},
     async poll(){clock.tick();await settle()},
     async unmount(){if(!alive)return;alive=false;events.pagehide();await settle()},
     async restore(){events.pageshow();alive=true;await settle()},

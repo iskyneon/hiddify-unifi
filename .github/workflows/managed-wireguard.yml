@@ -90,14 +90,16 @@ jobs:
         run: |
           set -Eeuo pipefail
           PYTHONPATH=src python3 -m unittest discover -s tests -q
+          python3 scripts/sync_policy_core.py --check
+          node scripts/test_policies_core.js
           node scripts/test_native_ui.js
           node scripts/test_standalone_ui.js
           for script in deploy/*.sh; do bash -n "$script"; done
           python3 src/build.py
           cd dist
-          sha256sum -c hiddify-unifi-v0.1.0-alpha.6-dev.2.sha256
+          sha256sum -c hiddify-unifi-v0.1.0-alpha.6-dev.3.sha256
           cd ..
-          sh dist/hiddify-unifi-v0.1.0-alpha.6-dev.2.run --extract "$RUNNER_TEMP/managed-product"
+          sh dist/hiddify-unifi-v0.1.0-alpha.6-dev.3.run --extract "$RUNNER_TEMP/managed-product"
           test -x "$RUNNER_TEMP/managed-product/package/src/bin/hiddify-core"
           test -f "$RUNNER_TEMP/managed-product/package/deploy/hiddify-unifi-connections.service"
           test -f "$RUNNER_TEMP/managed-product/package/src/hiddify_unifi/connections.py"
@@ -106,7 +108,7 @@ jobs:
         with:
           name: hiddify-unifi-managed-development-${{ github.sha }}
           path: |
-            dist/hiddify-unifi-v0.1.0-alpha.6-dev.2.run
-            dist/hiddify-unifi-v0.1.0-alpha.6-dev.2.sha256
+            dist/hiddify-unifi-v0.1.0-alpha.6-dev.3.run
+            dist/hiddify-unifi-v0.1.0-alpha.6-dev.3.sha256
           if-no-files-found: error
           retention-days: 14

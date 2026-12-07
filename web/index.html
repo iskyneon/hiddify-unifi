@@ -46,7 +46,31 @@
 <p class="muted">Your subscription URL and credentials are stored privately on the gateway.</p><button id="subscription-add" type="submit" class="button primary">Add subscription</button>
 </form></section></div></section>
 <section id="screen-policies" class="screen" aria-label="Policies" hidden>
-<div class="stack"><div><h1>UniFi policies</h1><p class="muted">In UniFi Settings → Policy-Based Routing, select a Hiddify VPN connection to route devices or networks through it. Review each policy's Kill Switch setting.</p><a id="policy-editor-link" hidden>Open UniFi policy editor</a><label class="filter-label" for="policy-connection">Connection</label><select id="policy-connection"><option value="">All connections</option></select></div><div id="policy-groups" class="stack"></div><p id="policies-empty" class="muted">Create a connection before assigning policies.</p></div>
+<div class="stack policy-workspace"><div><h1>Policy-based routing</h1><p class="muted">Manage native UniFi traffic routes. Create rules and edit their traffic conditions in UniFi Settings → Policy-Based Routing.</p><a id="policy-editor-link" hidden>Open UniFi policy editor</a></div>
+<div class="policy-tools">
+<label for="policy-search">Search<input id="policy-search" type="text" placeholder="Search policies" autocomplete="off"></label>
+<label for="policy-source">Current interface<select id="policy-source"><option value="">All interfaces</option></select></label>
+<button id="policy-refresh" type="button" class="button">Refresh policies</button>
+</div>
+<p id="policy-error" class="alert" role="alert" hidden></p><p id="policy-feedback" class="feedback" role="status" hidden></p>
+<div class="table-wrap"><table class="policy-table"><thead><tr><th><input id="policy-select-visible" type="checkbox" aria-label="Select visible policies"></th><th>Policy</th><th>Interface</th><th>Status</th><th>Kill Switch</th></tr></thead><tbody id="policy-rows"></tbody></table></div>
+<p id="policies-empty" class="muted">Open Policies to load native traffic routes.</p><p id="policy-selection" class="muted" role="status">0 selected</p>
+<div class="policy-tools">
+<label for="policy-operation">Action<select id="policy-operation"><option value="assign">Reassign VPN</option><option value="enable">Enable</option><option value="disable">Disable</option><option value="kill-on">Enable Kill Switch</option><option value="kill-off">Disable Kill Switch</option></select></label>
+<label id="policy-target-field" for="policy-target">Destination VPN<select id="policy-target"><option value="">Select VPN</option></select></label>
+<button id="policy-review" type="button" class="button primary" disabled>Review changes</button>
+</div>
+<section id="policy-preview" class="panel" aria-labelledby="policy-preview-heading" hidden>
+<h2 id="policy-preview-heading">Review changes</h2><p id="policy-preview-warning" class="muted"></p>
+<div class="table-wrap"><table><thead><tr><th>Policy</th><th>Field</th><th>Current</th><th>After applying</th></tr></thead><tbody id="policy-preview-rows"></tbody></table></div>
+<div class="actions policy-actions"><button id="policy-cancel-review" type="button" class="button">Cancel review</button><button id="policy-apply" type="button" class="button primary">Apply changes</button></div>
+</section>
+<section id="policy-journal" class="panel" aria-labelledby="policy-journal-heading" hidden>
+<h2 id="policy-journal-heading">Rollback journal</h2><p id="policy-journal-message" class="muted">An incomplete or unverified batch is saved in this browser. Restoration stops if a rule has changed independently.</p>
+<ul id="policy-journal-entries" class="policy-journal-entries"></ul>
+<div class="actions policy-actions"><button id="policy-restore" type="button" class="button primary">Restore previous settings</button><button id="policy-discard" type="button" class="button">Discard journal</button></div>
+<div id="policy-journal-confirm" class="policy-confirm" role="alertdialog" aria-labelledby="policy-confirm-heading" hidden><h2 id="policy-confirm-heading"></h2><p id="policy-confirm-text" class="muted"></p><div class="actions"><button id="policy-cancel-confirm" type="button" class="button">Cancel</button><button id="policy-confirm-action" type="button" class="button primary"></button></div></div>
+</section></div>
 </section>
 <section id="screen-diagnostics" class="screen" aria-label="Diagnostics" hidden>
 <article class="panel stack"><h1>Diagnostics</h1><dl class="facts"><dt>Interface version</dt><dd id="diagnostic-ui">—</dd><dt>Backend version</dt><dd id="diagnostic-backend">—</dd><dt>UniFi API</dt><dd id="diagnostic-api">—</dd><dt>Native interface</dt><dd id="diagnostic-native">—</dd><dt>Status updates</dt><dd id="diagnostic-refresh">—</dd></dl><p class="muted">Connection health and policy assignments are shown in Connections and Policies.</p></article>

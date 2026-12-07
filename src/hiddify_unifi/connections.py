@@ -391,6 +391,15 @@ class ConnectionManager:
                 row.update(state="unavailable", message="UniFi inventory is temporarily unavailable; the current engine is retained")
             elif profile and not record.get("transaction"):
                 row["name"], row["enabled"] = profile.get("name", row["name"]), profile["enabled"]
+                # The exact owned profile exists, but UDAPI may briefly omit
+                # its peer while applying an accepted Connect operation.
+                pending_since = record.get("pending_since")
+                if (row["state"] == "unbound" and profile["enabled"] is True
+                        and record.get("pending_enabled") is True
+                        and type(pending_since) in (int, float)
+                        and 0 <= self.clock() - pending_since < 120):
+                    row.update(state="connecting", message="Waiting for native VPN provisioning",
+                               public_ip=None, latency_ms=None)
             if routes is None and self.api is not None:
                 row["policies_available"] = False
             result.append(row)

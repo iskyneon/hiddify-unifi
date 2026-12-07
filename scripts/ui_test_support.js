@@ -10,8 +10,14 @@ function connection(patch={}){
     native_verified:true,native_enabled:false,health_checked:false,policies:[],...patch};
 }
 function fixture(patch={}){
-  return {version:"0.1.0-alpha.6-dev.2",mode:"native-connections",activation_supported:true,network_api_available:true,
+  return {version:"0.1.0-alpha.6-dev.3",site:"default",mode:"native-connections",activation_supported:true,network_api_available:true,
     subscriptions:[{alias:"demo",count:2},{alias:"backup",count:1}],connections:[],native_ui:{state:"current"},...patch};
+}
+function memoryStorage(){
+  const values=new Map();return {values,getItem:key=>values.has(key)?values.get(key):null,setItem:(key,value)=>values.set(key,String(value)),removeItem:key=>values.delete(key)};
+}
+function policyRoute(patch={}){
+  return {_id:"route-1",description:"Guest devices",network_id:"native-1",enabled:true,kill_switch_enabled:true,matching_target:"INTERNET",target_devices:[{type:"NETWORK",network_id:"lan-1"}],...patch};
 }
 function timers(){
   let next=1;const intervals=new Map(),timeouts=new Map();
@@ -27,11 +33,15 @@ function timers(){
 function fakeAPI(state=fixture()){
   const calls=[],holds=[],failures=new Map();
   const servers={demo:[{id:"ws",name:"West WS",protocol:"vless"},{id:"xhttp",name:"East XHTTP",protocol:"vless"}],backup:[{id:"backup-server",name:"Backup server",protocol:"trojan"}]};
-  const api={state,calls,failures,servers,
+  const nativeRoutes=state.policy_routes||state.connections.flatMap(row=>(row.policies||[]).map(policy=>policyRoute({_id:policy.id,description:policy.name,network_id:row.network_id,enabled:policy.enabled,kill_switch_enabled:policy.kill_switch_enabled})));
+  const nativeNetworks=state.policy_networks||state.connections.filter(row=>row.network_id).map(row=>({_id:row.network_id,name:row.name,enabled:row.enabled,purpose:"vpn-client"}));
+  const api={state,calls,failures,servers,routes:copy(nativeRoutes),networks:copy(nativeNetworks),nativeWriteFailures:new Map(),nativeToken:"ui-test-csrf",panelToken:"ui-test-csrf",
     holdNext(path){let release;const promise=new Promise(resolve=>{release=resolve});const held={path,promise,release,signal:null};holds.push(held);return held},
     async fetch(url,options={}){
-      const path=url.split("/api/")[1],payload=options.body?JSON.parse(options.body):null;
-      const call={path,body:payload,method:options.method,signal:options.signal};calls.push(call);
+      const routesMatch=/^\/proxy\/network\/v2\/api\/site\/([^/]+)\/trafficroutes(?:\/([^/]+))?$/.exec(url);
+      const networksMatch=/^\/proxy\/network\/api\/s\/([^/]+)\/rest\/networkconf$/.exec(url);
+      const path=routesMatch?"policies/routes"+(routesMatch[2]?"/"+routesMatch[2]:""):networksMatch?"policies/networks":url.split("/api/")[1],payload=options.body?JSON.parse(options.body):null;
+      const call={path,url,site:routesMatch?.[1]||networksMatch?.[1],body:payload,method:options.method,signal:options.signal};calls.push(call);
       assert.equal(options.credentials,"same-origin");assert.equal(options.cache,"no-store");assert.ok(options.signal);
       if(payload)assert.equal(options.headers["X-CSRF-Token"],"ui-test-csrf");
       const captured=path==="state"?copy(api.state):null;
@@ -47,8 +57,20 @@ function fakeAPI(state=fixture()){
         const selected=api.state.connections.find(row=>row.slot===payload.slot);
         if(!selected||!payload.connection_id||selected.connection_id!==payload.connection_id)return {ok:false,status:409,headers:{get:()=>"ui-test-csrf"},json:async()=>({error:"The connection changed. Refresh before retrying."})};
       }
-      const failure=failures.get(path);let body;
+      let failure=failures.get(path),body;
+      if(!failure&&path==="policies/routes"&&state.policy_unavailable)failure="Native policy inventory unavailable";
       if(failure)body={error:failure};
+      else if(routesMatch&&payload){
+        assert.equal(options.method,"PUT");assert.equal(payload._id,routesMatch[2]);
+        const index=api.routes.findIndex(row=>row._id===payload._id);assert.ok(index>=0,"existing native route");
+        const writeFailure=api.nativeWriteFailures.get(payload._id);
+        if(writeFailure!=="before")api.routes[index]=copy(payload);
+        if(writeFailure){failure="Synthetic native write failure";body={error:failure}}
+        else body={data:[copy(payload)]};
+        for(const connection of api.state.connections)connection.policies=api.routes.filter(route=>route.network_id===connection.network_id).map(route=>({id:route._id,name:route.description,enabled:route.enabled,kill_switch_enabled:route.kill_switch_enabled}));
+      }
+      else if(routesMatch)body={data:copy(api.routes)};
+      else if(networksMatch)body={data:copy(api.networks)};
       else if(path==="state")body=captured;
       else if(path==="endpoints")body={endpoints:servers[payload.alias]||[]};
       else if(path==="subscription/add"){
@@ -67,7 +89,7 @@ function fakeAPI(state=fixture()){
       }else if(path==="connections/delete"){
         body=api.state.connections.find(row=>row.slot===payload.slot);Object.assign(body,{enabled:false,state:"deleting"});
       }else throw Error("Unexpected API operation: "+path);
-      return {ok:!failure,status:failure?503:200,headers:{get:()=>"ui-test-csrf"},json:async()=>copy(body)};
+      return {ok:!failure,status:failure?503:200,headers:{get:name=>name.toLowerCase()==="x-csrf-token"?(routesMatch||networksMatch?api.nativeToken:api.panelToken):null},json:async()=>copy(body),text:async()=>JSON.stringify(body)};
     },
   };
   return api;
@@ -128,7 +150,7 @@ async function behaviorSuite(name,makeUI){
     const before=mutations(ui).length;await stale.invoke();await ui.settle();assert.equal(mutations(ui).length,before);assert.match(ui.text(),/connection changed/);
   },fixture({connections:[connection()]}));
   await test("policies remain separate, show Kill Switch and prevent unsafe deletion",async ui=>{
-    await ui.click("Policies (1)",1);assert.match(ui.text(),/Guest devices/);assert.match(ui.text(),/Enabled · Kill Switch on/);
+    await ui.click("Policies (1)",1);assert.match(ui.policyRow("p1"),/Guest devices Home VPN Enabled On/);
     assert.equal(ui.policyLink(),null,"do not invent a native settings URL");
     await ui.click("Connections");await ui.click("Delete",1);assert.equal(mutations(ui).length,0);
     assert.equal(ui.button("Delete connection").disabled,true);await ui.button("Delete connection").invoke();await ui.settle();
@@ -143,11 +165,11 @@ async function behaviorSuite(name,makeUI){
     await queuedSave.invoke();await ui.button("Save changes").invoke();await ui.button("Delete connection").invoke();await ui.settle();assert.equal(mutations(ui).length,0);
   },fixture({connections:[connection()]}));
   await test("unavailable policy inventory is never presented as no assigned policies",async ui=>{
-    await ui.click("Policies (?)",1);assert.match(ui.text(),/Policy assignments are unavailable/);assert.doesNotMatch(ui.text(),/No policies assigned/);
+    await ui.click("Policies (?)",1);assert.match(ui.text(),/Policies are unavailable/);assert.match(ui.text(),/UniFi API HTTP 503/);assert.doesNotMatch(ui.text(),/No native policies yet/);
     await ui.click("Connections");await ui.click("Delete",1);assert.equal(ui.button("Delete connection").disabled,true);
     await ui.button("Delete connection").invoke();await ui.settle();assert.equal(mutations(ui).length,0);
     ui.api.state.connections[0].policies_available=true;await ui.poll();assert.equal(ui.button("Delete connection").disabled,false);
-  },fixture({connections:[connection({policies_available:false})]}));
+  },fixture({connections:[connection({policies_available:false})],policy_unavailable:true}));
   await test("an identified uncertain creation can finish its requested deletion",async ui=>{
     assert.equal(ui.button("Delete",1).disabled,false);await ui.click("Delete",1);await ui.click("Delete connection");
     assert.deepEqual(mutations(ui).at(-1).body,{slot:1,connection_id:CONNECTION_ID});assert.equal(mutations(ui).at(-1).path,"connections/delete");
@@ -210,6 +232,114 @@ async function behaviorSuite(name,makeUI){
     for(const url of ["https://elsewhere.example/settings","//elsewhere.example/settings","/\\elsewhere.example/settings"]){ui.api.state.policy_editor_url=url;await ui.poll();assert.equal(ui.policyLink(),null)}
     ui.api.state.policy_editor_url="/network/test/settings/policies";await ui.poll();assert.equal(ui.policyLink(),"/network/test/settings/policies");
   });
-  console.log(name+" managed connection behavior: "+passed+" checks passed.");
+  const policyFixture=(patch={})=>fixture({connections:[connection({enabled:true,state:"online"})],policy_routes:[
+    policyRoute({_id:"guest",description:"Guest devices",network_id:"wan-1",custom_condition:{keep:["original",7]}}),
+    policyRoute({_id:"office",description:"Office devices",network_id:"native-1",enabled:false,kill_switch_enabled:false}),
+    policyRoute({_id:"protected",description:"Protected rule",network_id:"wan-1",attr_no_edit:true}),
+  ],policy_networks:[
+    {_id:"wan-1",name:"WAN",purpose:"wan",enabled:true},
+    {_id:"native-1",name:"Home VPN",purpose:"vpn-client",enabled:true,wireguard_client_configuration_file:"PRIVATE_CONFIG_MUST_NOT_BE_RENDERED"},
+    {_id:"foreign-vpn",name:"Other VPN",purpose:"vpn-client",enabled:true},
+    {_id:"disabled-vpn",name:"Disabled VPN",purpose:"vpn-client",enabled:false},
+  ],...patch});
+  const policyWrites=ui=>ui.api.calls.filter(call=>call.method==="PUT");
+  const savedJournal=ui=>JSON.parse(ui.storage.getItem("hiddify-unifi:pbr:v1:default")||"null");
+  async function reviewGuest(ui,target="native-1"){
+    await ui.click("Policies");await ui.check("Select Guest devices",true);await ui.change("Destination VPN",target);await ui.click("Review changes");
+  }
+  await test("native policy inventory supports filters and explicit hidden selection",async ui=>{
+    await ui.click("Policies");assert.match(ui.policyRow("guest"),/Guest devices WAN Enabled On/);assert.match(ui.policyRow("protected"),/Read-only: Protected/);
+    assert.equal(ui.field("Destination VPN").value,"");assert.deepEqual(ui.field("Destination VPN").options,["","native-1","foreign-vpn"]);
+    assert.equal(ui.field("Select Protected rule").disabled,true);await ui.check("Select Guest devices",true);
+    await ui.change("Search","Office");assert.equal(ui.policyRow("guest"),null);assert.match(ui.text(),/1 selected · 1 hidden by filters/);
+    await ui.check("Select visible policies",true);assert.match(ui.text(),/2 selected · 1 hidden by filters/);
+    await ui.change("Search","");assert.equal(ui.field("Select Guest devices").checked,true);assert.equal(ui.field("Select Office devices").checked,true);
+    await ui.change("Current interface","wan-1");assert.equal(ui.policyRow("office"),null);
+    await ui.poll();assert.equal(ui.field("Current interface").value,"wan-1");assert.match(ui.text(),/2 selected · 1 hidden by filters/);
+    assert.equal(policyWrites(ui).length,0);assert.doesNotMatch(ui.text(),/PRIVATE_CONFIG_MUST_NOT_BE_RENDERED/);
+  },policyFixture());
+  await test("a connection with zero policy assignments keeps its filter visible",async ui=>{
+    await ui.click("Policies (0)",1);assert.equal(ui.field("Current interface").value,"native-1");assert.ok(ui.field("Current interface").options.includes("native-1"));
+    assert.equal(ui.policyRow("guest"),null);assert.match(ui.text(),/No matching policies/);
+    await ui.change("Current interface","");assert.match(ui.policyRow("guest"),/Guest devices/);
+  },policyFixture({policy_routes:[policyRoute({_id:"guest",description:"Guest devices",network_id:"wan-1"})]}));
+  await test("reassignment requires review and applies only the confirmed native field",async ui=>{
+    const before=copy(ui.api.routes.find(route=>route._id==="guest"));
+    await ui.click("Policies");await ui.check("Select Guest devices",true);assert.equal(ui.button("Review changes").disabled,true);
+    await ui.button("Review changes").invoke();await ui.settle();assert.equal(policyWrites(ui).length,0);assert.equal(ui.button("Apply changes"),null);
+    await ui.change("Destination VPN","native-1");await ui.click("Review changes");
+    assert.match(ui.reviewText(),/Guest devices Interface WAN Home VPN/);assert.equal(policyWrites(ui).length,0);assert.equal(ui.storage.values.size,0);
+    assert.equal(ui.field("Action").disabled,true);assert.equal(ui.field("Destination VPN").disabled,true);assert.equal(ui.button("Refresh policies").disabled,true);
+    const staleApply=ui.button("Apply changes");await ui.click("Cancel review");await staleApply.invoke();await ui.settle();assert.equal(policyWrites(ui).length,0);
+    await ui.click("Review changes");await ui.click("Apply changes");
+    assert.deepEqual(policyWrites(ui).map(call=>({site:call.site,body:call.body})),[{site:"default",body:{...before,network_id:"native-1"}}]);
+    assert.match(ui.text(),/All selected changes applied and verified/);assert.equal(savedJournal(ui),null);assert.equal(ui.field("Destination VPN").value,"");assert.match(ui.text(),/0 selected/);
+    assert.equal(mutations(ui).length,0,"policy writes never enable or recreate a VPN connection");
+  },policyFixture());
+  await test("enabled state and Kill Switch review show accurate before and after values",async ui=>{
+    await ui.click("Policies");
+    for(const [operation,field,from,to,key,value] of [["disable","Status","Enabled","Disabled","enabled",false],["enable","Status","Disabled","Enabled","enabled",true],["kill-off","Kill Switch","On","Off","kill_switch_enabled",false],["kill-on","Kill Switch","Off","On","kill_switch_enabled",true]]){
+      const before=copy(ui.api.routes.find(route=>route._id==="guest"));
+      await ui.change("Action",operation);await ui.check("Select Guest devices",true);await ui.click("Review changes");
+      assert.ok(ui.reviewText().includes("Guest devices "+field+" "+from+" "+to));
+      await ui.click("Apply changes");assert.deepEqual(policyWrites(ui).at(-1).body,{...before,[key]:value});assert.equal(savedJournal(ui),null);
+    }
+  },policyFixture());
+  await test("unchanged policies show feedback without creating an apply confirmation",async ui=>{
+    await reviewGuest(ui);await ui.click("Apply changes");await ui.check("Select Guest devices",true);await ui.change("Destination VPN","native-1");await ui.click("Review changes");
+    assert.match(ui.text(),/All selected policies already use the selected VPN/);assert.equal(ui.button("Apply changes"),null);assert.equal(policyWrites(ui).length,1);assert.equal(savedJournal(ui),null);
+  },policyFixture());
+  await test("externally changed rules and disappearing destinations stop before writing",async ui=>{
+    await reviewGuest(ui);ui.api.routes.find(route=>route._id==="guest").description="Changed in UniFi";
+    await ui.click("Apply changes");assert.equal(policyWrites(ui).length,0);assert.match(ui.text(),/Policies changed since review/);assert.match(ui.policyRow("guest"),/Changed in UniFi/);assert.equal(savedJournal(ui),null);
+    await ui.click("Review changes");ui.api.networks.find(network=>network._id==="native-1").enabled=false;
+    await ui.click("Apply changes");assert.equal(policyWrites(ui).length,0);assert.match(ui.text(),/destination VPN is no longer enabled or available/);assert.equal(savedJournal(ui),null);
+  },policyFixture());
+  await test("an interrupted batch is restored only after an explicit confirmation",async ui=>{
+    const originals=copy(ui.api.routes);await ui.click("Policies");await ui.check("Select Guest devices",true);await ui.check("Select Office devices",true);await ui.change("Destination VPN","foreign-vpn");await ui.click("Review changes");
+    ui.api.nativeWriteFailures.set("office","before");await ui.click("Apply changes");
+    assert.match(ui.text(),/UniFi API HTTP 503/);assert.match(ui.text(),/Guest devices — applied/);assert.match(ui.text(),/Office devices — unverified/);
+    assert.equal(savedJournal(ui).entries.length,2);assert.equal(ui.button("Review changes").disabled,true);assert.doesNotMatch(JSON.stringify(savedJournal(ui)),/PRIVATE_CONFIG_MUST_NOT_BE_RENDERED/);
+    const count=policyWrites(ui).length;await ui.click("Restore previous settings");assert.equal(policyWrites(ui).length,count);await ui.click("Cancel");assert.ok(savedJournal(ui));
+    ui.api.nativeWriteFailures.clear();await ui.click("Restore previous settings");await ui.click("Confirm restore");
+    assert.deepEqual(ui.api.routes,originals);assert.equal(savedJournal(ui),null);assert.match(ui.text(),/Previous policy settings restored and verified/);
+  },policyFixture());
+  await test("corrupt rollback information requires explicit local discard",async ui=>{
+    ui.storage.setItem("hiddify-unifi:pbr:v1:default","{broken");await ui.click("Policies");
+    assert.match(ui.text(),/Stored rollback information is invalid/);assert.equal(ui.button("Restore previous settings").disabled,true);assert.equal(ui.button("Review changes").disabled,true);
+    await ui.click("Discard journal");assert.equal(ui.storage.getItem("hiddify-unifi:pbr:v1:default"),"{broken");await ui.click("Cancel");
+    await ui.click("Discard journal");await ui.click("Confirm discard");assert.equal(ui.storage.getItem("hiddify-unifi:pbr:v1:default"),null);assert.equal(policyWrites(ui).length,0);assert.match(ui.text(),/No policies were changed/);
+  },policyFixture());
+  await test("site changes invalidate restoration and preserve the original journal",async ui=>{
+    await reviewGuest(ui);ui.api.nativeWriteFailures.set("guest","after");await ui.click("Apply changes");assert.ok(savedJournal(ui));
+    await ui.click("Restore previous settings");const queued=ui.button("Confirm restore"),before=ui.storage.getItem("hiddify-unifi:pbr:v1:default"),writes=policyWrites(ui).length;
+    if(ui.kind==="native")ui.location.pathname="/proxy/network/other/settings/vpn/hiddify";else ui.api.state.site="other";
+    await ui.poll();await queued.invoke();await ui.settle();assert.equal(policyWrites(ui).length,writes);assert.equal(ui.storage.getItem("hiddify-unifi:pbr:v1:default"),before);
+    if(ui.kind==="native"){assert.match(ui.text(),/UniFi site managed by this installation/);assert.ok(ui.api.calls.filter(call=>call.site).every(call=>call.site==="default"))}
+  },policyFixture());
+  await test("a version mismatch and absent CSRF token cannot bypass policy confirmation",async ui=>{
+    await reviewGuest(ui);const queued=ui.button("Apply changes");ui.api.state.version="older";await ui.poll();await queued.invoke();await ui.settle();assert.equal(policyWrites(ui).length,0);assert.match(ui.text(),/completing the application update/);
+    ui.api.state.version=fixture().version;await ui.poll();await ui.click("Connections");ui.api.nativeToken="";ui.api.panelToken="";
+    await ui.click("Policies");await ui.click("Review changes");await ui.click("Apply changes");
+    assert.equal(policyWrites(ui).length,0);assert.equal(savedJournal(ui),null);assert.match(ui.text(),/No UniFi CSRF token is available/);
+  },policyFixture());
+  await test("unmount aborts a pending native write and retains recovery information",async ui=>{
+    await reviewGuest(ui);const pending=ui.api.holdNext("policies/routes/guest"),applying=ui.button("Apply changes").invoke();await ui.settle();assert.ok(pending.signal);assert.ok(savedJournal(ui));
+    await ui.unmount();await applying;assert.equal(pending.signal.aborted,true);assert.ok(savedJournal(ui));assert.equal(ui.clock.intervals.size,0);
+    const requests=ui.api.calls.length;pending.release();await ui.settle();assert.equal(ui.api.calls.length,requests);assert.equal(ui.clock.timeouts.size,0);
+  },policyFixture());
+  await test("browser storage access failure is recoverable and safe to dispose",async ui=>{
+    ui.storageUnavailable(true);await ui.click("Policies");assert.match(ui.text(),/Browser rollback storage is unavailable/);assert.equal(policyWrites(ui).length,0);
+    await ui.click("Refresh policies");assert.match(ui.text(),/Browser rollback storage is unavailable/);
+    ui.storageUnavailable(false);await ui.click("Refresh policies");assert.match(ui.policyRow("guest"),/Guest devices/);assert.doesNotMatch(ui.text(),/Browser rollback storage is unavailable/);
+    await ui.click("Connections");ui.storageUnavailable(true);await ui.click("Policies");await ui.unmount();assert.equal(ui.clock.intervals.size,0);
+  },policyFixture());
+  await test("policy read timeouts recover without overlapping requests",async ui=>{
+    const pending=ui.api.holdNext("policies/routes");await ui.click("Policies");assert.ok(pending.signal);const count=ui.api.calls.filter(call=>call.path==="policies/routes").length;
+    await ui.poll();await ui.poll();assert.equal(ui.api.calls.filter(call=>call.path==="policies/routes").length,count);
+    ui.clock.expire(15000);await ui.settle();assert.equal(pending.signal.aborted,true);assert.match(ui.text(),/cancelled or timed out/);assert.equal(ui.button("Review changes").disabled,true);
+    pending.release();await ui.click("Refresh policies");assert.match(ui.policyRow("guest"),/Guest devices/);assert.equal(ui.clock.intervals.size,1);
+  },policyFixture());
+  console.log(name+" connection and policy behavior: "+passed+" checks passed.");
 }
-module.exports={assert,copy,settle,fixture,connection,timers,fakeAPI,visibleText,behaviorSuite};
+module.exports={assert,copy,settle,fixture,connection,policyRoute,memoryStorage,timers,fakeAPI,visibleText,behaviorSuite};

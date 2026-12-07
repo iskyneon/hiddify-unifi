@@ -3,25 +3,26 @@
 Native Hiddify connections for UniFi gateways, following the connection model
 used by [Amnezia UniFi](https://github.com/iskyneon/amnezia-unifi).
 
-**This development prerelease provides saved native connections.**
-Version `0.1.0-alpha.6-dev.2` corrects a local WireGuard listener failure found
-after the first SkyHome trial. ARM64 checks cover policy-routing-only egress;
-physical gateway acceptance remains in progress. The main-branch bootstrap
-still selects alpha.5; use the version-pinned command below.
+**This development prerelease provides saved native connections and a native
+policy batch editor.** Version `0.1.0-alpha.6-dev.3` replaces the read-only
+Policies page with the working Amnezia UniFi interaction model. It also keeps
+Connect in its provisioning state while UniFi briefly recreates the native
+WireGuard interface. The preceding dev.2 build reached Online on SkyHome;
+LAN policy and recovery acceptance remain separate checks.
 
 ## Install or upgrade this version
 
 Run as root on the UniFi gateway:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/iskyneon/hiddify-unifi/v0.1.0-alpha.6-dev.2/install.sh -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh
+curl -fsSL https://raw.githubusercontent.com/iskyneon/hiddify-unifi/v0.1.0-alpha.6-dev.3/install.sh -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh
 ```
 
 The same command installs on a clean gateway or upgrades an existing complete
 Hiddify installation. It downloads the full precompiled package, checks SHA-256
 and preserves subscriptions. The upgrade also corrects owned saved connection
 configs while retaining their native profile IDs and WireGuard keys.
-See the [release notes](docs/releases/v0.1.0-alpha.6-dev.2.md).
+See the [release notes](docs/releases/v0.1.0-alpha.6-dev.3.md).
 
 ## The connection model
 
@@ -37,6 +38,36 @@ See the [release notes](docs/releases/v0.1.0-alpha.6-dev.2.md).
 
 Adding a connection does not create a policy or select a LAN. Policy ownership
 and traffic selection stay in UniFi, as in Amnezia UniFi.
+
+## Policies
+
+**Hiddify Client → Policies** manages existing native UniFi Traffic Routes.
+It follows the [Amnezia Policies implementation](https://github.com/iskyneon/amnezia-unifi/blob/1fe68d175287a544e89e2280892a7947c9c30e04/src/panel-module.js):
+
+- Search the policy table and filter by its current interface. The table shows
+  each policy's interface, enabled state and Kill Switch setting.
+- Select individual or visible policies. Selections remain visible in the
+  selected count when a filter hides their rows.
+- Choose **Reassign VPN**, **Enable**, **Disable**, **Enable Kill Switch** or
+  **Disable Kill Switch**. Reassignment requires an explicitly selected,
+  enabled native VPN destination; other VPN applications can be destinations.
+- **Review changes** shows the before and after values. **Apply changes** is
+  the separate action that writes the reviewed changes to UniFi.
+- Each write preserves the rest of the full native rule, compares the current
+  rule with the reviewed version, and reads it again to verify the result.
+
+An incomplete or unverified batch remains in a browser recovery journal.
+**Restore previous settings** works in reverse order and stops when a rule
+has changed independently. **Discard journal** removes only the recovery
+information after confirmation. A fully verified successful batch clears its
+journal. Protected, ambiguous or unsupported policies cannot be changed here.
+
+The Policies button on a connection card opens this table filtered to that
+native profile. Creating rules and editing their source devices, networks or
+matching conditions remain in UniFi's policy editor. No Amnezia component is
+required, and installing an update does not apply any policy changes.
+
+## Saved connection operations
 
 - **Connect / Stop** changes the native VPN Client's enabled state.
 - **Edit** changes the remote server while retaining the native profile ID,
@@ -128,10 +159,12 @@ Lifecycle tests exercise lost API responses, native ownership, stable server
 edits, failed-edit recovery, observed native toggles, late health results and
 delayed deletion. Installer tests use an independent disposable UniFi UI fixture.
 
-The target **UDM Pro, UniFi OS 6.0.19 / Network 11.1.61** still requires an actual
-acceptance run for native API compatibility, LAN policies, DNS, native Kill
-Switch behavior, reboot recovery and coexistence with other VPN clients.
-Linux runner isolation cannot establish the gateway's policy behavior.
+The operator confirmed that dev.2 reached **Online** on SkyHome, an **UDM Pro,
+UniFi OS 6.0.19 / Network 11.1.61**. The brief Profile missing status during
+accepted native provisioning is corrected in dev.3. On-device policy editing,
+LAN forwarding, DNS, native Kill Switch behavior, reboot recovery and continued
+coexistence still need their own acceptance. Linux runner isolation cannot
+establish the gateway's policy behavior.
 
 This change supports IPv4. Amnezia's failover, traffic history, statistics and
 event views are not implemented here. There are no placeholder statistics or
@@ -142,9 +175,15 @@ pretend failover controls. See the [implementation comparison](docs/amnezia-comp
 ```bash
 python3 -m pip install -e .
 python3 -m unittest discover -s tests -v
+python3 scripts/sync_policy_core.py --check
+node scripts/test_policies_core.js
 node scripts/test_native_ui.js
 node scripts/test_standalone_ui.js
 ```
+
+Edit `web/policies-core.js` for shared policy behavior, then run
+`python3 scripts/sync_policy_core.py`. The command embeds the same controller
+in both self-contained panels; CI and the package builder reject divergence.
 
 Live workflows require `HIDDIFY_SUBSCRIPTION_URL` in repository Actions secrets.
 The URL is never copied to the gateway, committed, printed or uploaded in an

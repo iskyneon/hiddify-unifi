@@ -123,6 +123,7 @@ class StateProvider:
             "connections": connections,
             "version": __version__,
             "mode": "native-connections",
+            "site": "default",
             "native_ui": native_ui,
             "native_menu_registered": bool(native_ui.get("staged")
                                            and native_ui.get("embedded_current")

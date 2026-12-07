@@ -175,6 +175,57 @@ class ManagedConnectionsTests(unittest.TestCase):
         self.assertFalse(self.runtime.running)
         self.assertIn(("probe", 53101), self.runtime.calls)
 
+    def test_connect_reports_provisioning_during_native_peer_gap_then_online(self):
+        from hiddify_unifi.connection_runtime import ConnectionRuntime
+        from test_connection_runtime import Executor
+        self.create(False)
+        native_id = self.api.items[0]["_id"]
+        peer = managed.config_identity(self.api.items[0]["wireguard_client_configuration_file"])[2]
+        daemon = ConnectionRuntime(self.root, native_reader=self.api.native, runtime=self.runtime,
+                                   handshake_reader=lambda: [("wgclt0", peer, int(self.now))],
+                                   clock=lambda: self.now, executor=Executor())
+        self.addCleanup(daemon.close)
+        daemon.tick()
+        daemon.tick()
+        self.manager.set_enabled(1, True)
+        daemon.native_reader = lambda: []
+        daemon.tick()
+        daemon.tick()
+        row = self.manager.status(1)
+        self.assertEqual(row["state"], "connecting")
+        self.assertEqual(row["message"], "Waiting for native VPN provisioning")
+        self.assertFalse(row["native_verified"])
+        self.assertIsNone(row["public_ip"])
+        self.assertIsNone(row["latency_ms"])
+        self.assertEqual(row["network_id"], native_id)
+        self.now += 6
+        daemon.native_reader = self.api.native
+        daemon.tick()
+        daemon.tick()
+        self.assertEqual(self.manager.status(1)["state"], "online")
+        self.assertEqual(self.api.calls, [("create",), ("update", native_id, "Home VPN", True)])
+
+    def test_connect_grace_preserves_missing_expired_and_conflicting_profiles(self):
+        self.create(False)
+        self.manager.set_enabled(1, True)
+        record = managed.read_record(self.root, 1)
+        record.update(state="unbound", message="Native VPN Client is missing",
+                      native_verified=False, native_enabled=False, native_available=True)
+        managed.write_record(self.root, record)
+        profiles = copy.deepcopy(self.api.items)
+        for scenario, expected in (("missing", "unbound"), ("expired", "unbound"),
+                                   ("conflicting", "conflict")):
+            with self.subTest(scenario=scenario):
+                self.now = 1000
+                self.api.items = copy.deepcopy(profiles)
+                if scenario == "missing":
+                    self.api.items.clear()
+                elif scenario == "expired":
+                    self.now += 120
+                else:
+                    self.api.items[0]["wireguard_client_configuration_file"] = "foreign configuration"
+                self.assertEqual(self.manager.status(1)["state"], expected)
+
     def test_listener_lost_during_successful_health_prevents_native_creation(self):
         self.runtime.probe_hook = lambda: setattr(self.runtime, "local_available", False)
         with self.assertRaisesRegex(managed.ConnectionError, "preparation failed"):

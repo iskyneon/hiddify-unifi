@@ -386,6 +386,7 @@ class StateProviderTests(unittest.TestCase):
             ])
             self.assertEqual(state["connections"], [])
             self.assertEqual(state["mode"], "native-connections")
+            self.assertEqual(state["site"], "default")
             self.assertTrue(state["activation_supported"])
             self.assertNotIn("SECRET_SHOULD_NOT_APPEAR", json.dumps(state))
 
