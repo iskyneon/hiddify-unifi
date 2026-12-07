@@ -10,8 +10,9 @@ STATE="/data/hiddify-native"
 BIN="$STATE/bin/hiddify-core"
 SERVICE="hiddify-unifi-client.service"
 UNIT="/etc/systemd/system/$SERVICE"
+NATIVE_UNIT="/etc/systemd/system/hiddify-unifi-tun@.service"
 VERSION="v6.0.0"
-PRODUCT_VERSION="0.1.0-alpha.3"
+PRODUCT_VERSION="0.1.0-alpha.4"
 SOURCE_SHA="e2975bc3daf6a7571623637deebd9beb54fcfaba"
 BUNDLED_BIN="$SOURCE/src/bin/hiddify-core"
 BUNDLED_MANIFEST="$SOURCE/src/bin/versions.json"
@@ -69,6 +70,18 @@ PY
   # restored before deleting the client and static files.
   bash "$SOURCE/deploy/preview.sh" --remove-readonly
   PYTHONPATH="$SOURCE/src" python3 -m hiddify_unifi.native_ui --unstage "$STATE"
+  if [[ -e "$NATIVE_UNIT" || -L "$NATIVE_UNIT" ]]; then
+    [[ -f "$NATIVE_UNIT" && ! -L "$NATIVE_UNIT" ]] || {
+      echo "Unexpected native TUN service type" >&2; exit 1;
+    }
+    grep -Fq 'ExecStart=/data/hiddify-native/bin/hiddify-core srun' "$NATIVE_UNIT" || {
+      echo "Unknown native TUN service; refusing removal" >&2; exit 1;
+    }
+    if systemctl is-active --quiet 'hiddify-unifi-tun@1.service'; then
+      echo "Stop native pilot and disable UniFi VPN/PBR before uninstalling" >&2; exit 1;
+    fi
+    rm -f "$NATIVE_UNIT"
+  fi
   rm -f "$UNIT" "$BIN" "$MARKER"
   # No cronet library is bundled in this first pure-Go build.
   systemctl daemon-reload
@@ -130,7 +143,7 @@ rollback() {
     if [[ "$CORE_INSTALLED" == 1 ]]; then
       systemctl disable --now "$SERVICE" 2>/dev/null || true
       PYTHONPATH="$SOURCE/src" python3 -m hiddify_unifi.native_ui --unstage "$STATE" || true
-      rm -f "$UNIT" "$BIN" "$MARKER"
+      rm -f "$UNIT" "$NATIVE_UNIT" "$BIN" "$MARKER"
       systemctl daemon-reload || true
     fi
   fi
@@ -149,13 +162,18 @@ binary,marker=map(Path,sys.argv[1:])
 payload={"schema":1,"owner":"hiddify-unifi-test",
          "sha256":hashlib.sha256(binary.read_bytes()).hexdigest(),
          "distribution":"iskyneon/hiddify-unifi",
-         "release":"v0.1.0-alpha.3",
+         "release":"v0.1.0-alpha.4",
          "source_sha":"e2975bc3daf6a7571623637deebd9beb54fcfaba"}
 marker.write_text(json.dumps(payload)+"\n")
 marker.chmod(0o600)
 PY
 
 install -m 0644 "$SOURCE/deploy/$SERVICE" "$UNIT"
+if [[ -e "$NATIVE_UNIT" || -L "$NATIVE_UNIT" ]]; then
+  echo "Unknown native Hiddify TUN systemd unit; refusing to overwrite" >&2
+  exit 1
+fi
+install -m 0644 "$SOURCE/deploy/hiddify-unifi-tun@.service" "$NATIVE_UNIT"
 systemctl daemon-reload
 # The Core remains STOPPED until the administrator presses Connect in the UI.
 if systemctl is-enabled "$SERVICE" >/dev/null 2>&1; then

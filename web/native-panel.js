@@ -43,6 +43,9 @@ function Panel(){
  const [alias,setAlias]=React.useState(""),[url,setUrl]=React.useState("");
  const [chosen,setChosen]=React.useState(""),[endpoints,setEndpoints]=React.useState([]);
  const [node,setNode]=React.useState(""),[probe,setProbe]=React.useState("");
+ const [nativeName,setNativeName]=React.useState("Hiddify VPN");
+ const [lan,setLan]=React.useState(""),[pilotPlan,setPilotPlan]=React.useState(null);
+ const [confirmProvision,setConfirmProvision]=React.useState(false),[confirmRollback,setConfirmRollback]=React.useState(false);
  const csrf=React.useRef(""),mounted=React.useRef(false),locked=React.useRef(false);
  const btn=(name,action,primary=false,disabled=false)=>h(Button,{type:"button",variant:primary?"primary":"default",disabled:disabled||busy,onClick:action},name);
  const field=(title,content,help)=>h("div",{className:"hid-field"},h("label",null,title),content,help&&h("p",{className:"hid-note"},help));
@@ -121,15 +124,91 @@ function Panel(){
    h("section",{className:"hid-section"},h("h3",null,"Refresh saved subscription"),
     field("Subscription",h("select",{value:selected,onChange:e=>selectSubscription(e.target.value)},opts(subs,"Select a subscription"))),
     h("div",{className:"hid-actions"},btn("Refresh endpoints",()=>operation(async()=>{await post("subscription/refresh",{alias:selected});await selectSubscription(selected);setNotice("Subscription refreshed.")}),false,!selected)))));
+ const networks=(data?.targets||[]).filter(x=>typeof x.id==="string"&&typeof x.name==="string");
+ const selectedLAN=lan||networks[0]?.id||"";
+ const stageStatus=data?.slots?.[0]||{};
+ const nativePilot=data?.native_pilot||{};
+ const nativePath=data?.native_dataplane||{};
+ const pilotForm=()=>({slot:1,name:nativeName.trim(),
+   target_type:"NETWORK",target_value:selectedLAN});
+ const rowStatus=(label,value)=>[h("dt",{key:label+"a"},label),
+   h("dd",{key:label+"b"},String(value??"unavailable"))];
+ const nativePanel=h("div",{style:{maxWidth:980}},
+  h("section",{className:"hid-section"},
+   h("h3",null,"Native UniFi VPN Client · Experimental pilot"),
+   h("p",{className:"hid-note"},
+    "This pilot adds an actual UniFi VPN Client profile and Policy-Based Route, both DISABLED. It does not activate routing. Your existing AmneziaWG profiles are not changed."),
+   h("dl",{className:"hid-info"},
+    ...rowStatus("Hiddify Core",stageStatus.engine_staged?"Staged":"Not staged"),
+    ...rowStatus("WireGuard bridge",stageStatus.bridge_staged?"Staged":"Not staged"),
+    ...rowStatus("Native VPN Client",nativePilot.native_profile||"Not provisioned"),
+    ...rowStatus("Policy-Based Route",nativePilot.pbr||"Not provisioned"),
+    ...rowStatus("Host TUN",nativePath.state||"Not started"),
+    ...rowStatus("Native traffic",nativePath.traffic_ready?"Kernel dataplane ready (PBR still disabled)":"Not enabled"))),
+  h("section",{className:"hid-section"},
+   h("h3",null,"1. Stage selected Hiddify server"),
+   field("Subscription",h("select",{value:selected,onChange:e=>selectSubscription(e.target.value)},
+    opts(subs,"Select a subscription"))),
+   field("Selected server",h("select",{value:node,onChange:e=>setNode(e.target.value)},
+    opts(endpoints.map(x=>({value:x.id,label:x.name+" · "+x.protocol})),"Select a server"))),
+   h("div",{className:"hid-actions"},
+    btn("Stage private Core + WireGuard files",()=>operation(async()=>{
+     const result=await post("native/stage",{alias:selected,endpoint_id:node});
+     setNotice("Slot "+result.slot+" staged. No UniFi or host network changes.");
+    }),false,!selected||!node||stageStatus.engine_staged||stageStatus.bridge_staged))),
+  h("section",{className:"hid-section"},
+   h("h3",null,"2. Configure a disabled UniFi VPN Client"),
+   field("Profile name",h(Input,{type:"text",value:nativeName,
+    onChange:e=>{setNativeName(e?.target?e.target.value:String(e));setPilotPlan(null)}})),
+   field("LAN eligible for future PBR",h("select",{value:selectedLAN,
+    onChange:e=>{setLan(e.target.value);setPilotPlan(null)}},
+    opts(networks.map(x=>({value:x.id,label:x.name})),"Choose an existing LAN"))),
+   h("p",{className:"hid-note"},
+    "The selected LAN is not routed or interrupted when creating disabled objects. All clients and automatic WAN fallback are not supported."),
+   h("div",{className:"hid-actions"},btn("Preview changes",()=>operation(async()=>{
+    const result=await post("native/plan",pilotForm());
+    setPilotPlan(result);
+    setNotice("Preview complete; profile and PBR will remain disabled.");
+   }),false,!stageStatus.engine_staged||!stageStatus.bridge_staged||!selectedLAN||!nativeName.trim())),
+   pilotPlan&&h("section",{className:"hid-section"},
+    h("h3",null,"Provisioning preview"),
+    h("ol",null,...(pilotPlan.steps||[]).map((text,index)=>h("li",{key:index},text))),
+    h("p",{className:"hid-note"},"Kill switch: enabled · Native VPN: disabled · PBR: disabled"),
+    h("label",{className:"hid-note"},
+     h("input",{type:"checkbox",checked:confirmProvision,onChange:e=>setConfirmProvision(e.target.checked)}),
+     " I authorize creation of DISABLED native UniFi VPN and PBR objects."),
+    h("div",{className:"hid-actions"},btn("Create disabled VPN Client + PBR",()=>operation(async()=>{
+     const result=await post("native/provision-disabled",{...pilotForm(),confirmed:true});
+     setPilotPlan(null);setConfirmProvision(false);
+     setNotice("Created UniFi VPN Client and PBR: "+result.state+". Both remain disabled.");
+    }),true,!confirmProvision)))),
+  h("section",{className:"hid-section"},
+   h("h3",null,"3. Inspect and guarded rollback"),
+   h("div",{className:"hid-actions"},btn("Inspect native objects",()=>operation(async()=>{
+    const result=await post("native/inspect",{slot:1});
+    setNotice("UniFi native VPN / PBR: "+String(result.pilot?.state||"unknown"));
+   }))),
+   h("label",{className:"hid-note"},
+    h("input",{type:"checkbox",checked:confirmRollback,onChange:e=>setConfirmRollback(e.target.checked)}),
+    " I confirm rollback of only the verified disabled Hiddify objects."),
+   h("div",{className:"hid-actions"},btn("Remove disabled native profile + PBR",
+    ()=>operation(async()=>{
+     const result=await post("native/rollback-disabled",{slot:1,confirmed:true});
+     setConfirmRollback(false);
+     setNotice("Disabled Hiddify objects removed: "+result.state);
+    }),false,!confirmRollback))),
+  h("p",{className:"hid-note"},
+   "Activation is deliberately unavailable in this stage. Native PBR will be enabled only after physical gateway dataplane verification and rollback tests."));
  return h("div",{"data-hid-panel":""},
   h("style",null,CSS),
   h("div",{className:"hid-head"},
    h("div",null,h("h2",null,"Hiddify Client"),h("p",{className:"hid-muted"},"Hiddify subscriptions and connections")),
    h("div",{className:"hid-actions"},btn("Refresh",()=>operation(refresh),false,false))),
   h("div",{className:"hid-tabs",role:"tablist","aria-label":"Hiddify"},
-   ["connections","subscriptions"].map(value=>h("button",{key:value,type:"button",role:"tab",
-    "aria-selected":value===tab,onClick:()=>setTab(value)},value==="connections"?"Connections":"Subscriptions"))),
+   ["connections","subscriptions","native"].map(value=>h("button",{key:value,type:"button",role:"tab",
+    "aria-selected":value===tab,onClick:()=>setTab(value)},
+    value==="connections"?"Connections":value==="subscriptions"?"Subscriptions":"UniFi Integration"))),
   error&&h("p",{role:"alert",className:"hid-alert"},error),
   notice&&h("p",{role:"status",className:"hid-success"},notice),
-  tab==="connections"?connectionPanel:subscriptionPanel);
+  tab==="connections"?connectionPanel:tab==="subscriptions"?subscriptionPanel:nativePanel);
 }

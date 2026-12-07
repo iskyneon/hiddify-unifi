@@ -15,10 +15,18 @@ PUBLIC="/usr/share/hiddify-unifi-panel"
 SYSTEMD="/etc/systemd/system"
 CORE_UNIT="$SYSTEMD/hiddify-unifi-client.service"
 PANEL_UNIT="$SYSTEMD/hiddify-unifi-panel.service"
+TUN_UNIT="$SYSTEMD/hiddify-unifi-tun@.service"
 SERVICE="hiddify-unifi-client.service"
 PANEL="hiddify-unifi-panel.service"
 
 [[ "$#" == 0 ]] || { echo "Usage: deploy/upgrade-product.sh" >&2; exit 2; }
+if [[ -f "$TUN_UNIT" ]]; then
+  grep -Fq 'ExecStart=/data/hiddify-native/bin/hiddify-core srun' "$TUN_UNIT" || {
+    echo "Unknown native TUN service owner" >&2; exit 1;
+  }
+elif [[ -e "$TUN_UNIT" || -L "$TUN_UNIT" ]]; then
+  echo "Unrecognized native service at reserved path" >&2; exit 1;
+fi
 [[ "$(id -u)" == 0 && "$(uname -m)" == "aarch64" ]] || {
   echo "Upgrade requires a root shell on ARM64 UniFi" >&2; exit 1;
 }
@@ -49,6 +57,10 @@ chmod 0600 "$STATE/.client-control.lock"
 flock -w 10 9 || { echo "Hiddify control operation in progress" >&2; exit 1; }
 if systemctl is-active --quiet "$SERVICE"; then
   echo "Disconnect Hiddify in the VPN Client tab before upgrading" >&2
+  exit 1
+fi
+if [[ -f "$TUN_UNIT" ]] && systemctl is-active --quiet 'hiddify-unifi-tun@1.service'; then
+  echo "Stop the native pilot before upgrading components" >&2
   exit 1
 fi
 
@@ -89,6 +101,11 @@ restore() {
     cp -a "$TEMP/lib" "$PACKAGE/lib/hiddify_unifi"
     cp -a "$TEMP/deploy" "$PACKAGE/deploy"
     cp -a "$TEMP/public" "$PUBLIC"
+    if [[ -f "$TEMP/tun-unit" ]]; then
+      install -m 0644 "$TEMP/tun-unit" "$TUN_UNIT"
+    else
+      rm -f "$TUN_UNIT"
+    fi
     rm -rf "$STATE/ui"
     if [[ -d "$TEMP/native-ui" ]]; then cp -a "$TEMP/native-ui" "$STATE/ui"; fi
     for unit in hiddify-unifi-client.service hiddify-unifi-panel.service \
@@ -110,6 +127,7 @@ cp -a "$MARKER" "$TEMP/marker"
 cp -a "$PACKAGE/lib/hiddify_unifi" "$TEMP/lib"
 cp -a "$PACKAGE/deploy" "$TEMP/deploy"
 cp -a "$PUBLIC" "$TEMP/public"
+if [[ -f "$TUN_UNIT" ]]; then cp -a "$TUN_UNIT" "$TEMP/tun-unit"; fi
 if [[ -d "$STATE/ui" ]]; then cp -a "$STATE/ui" "$TEMP/native-ui"; fi
 for unit in hiddify-unifi-client.service hiddify-unifi-panel.service \
             hiddify-unifi-panel-maintain.service hiddify-unifi-panel-maintain.timer; do
@@ -129,7 +147,7 @@ binary, target = map(Path, sys.argv[1:])
 info = {"schema": 1, "owner": "hiddify-unifi-test",
         "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "distribution": "iskyneon/hiddify-unifi",
-        "release": "v0.1.0-alpha.3",
+        "release": "v0.1.0-alpha.4",
         "source_sha": "e2975bc3daf6a7571623637deebd9beb54fcfaba"}
 target.write_text(json.dumps(info, sort_keys=True) + "\n")
 target.chmod(0o600)
@@ -145,13 +163,14 @@ for unit in hiddify-unifi-client.service hiddify-unifi-panel.service \
             hiddify-unifi-panel-maintain.service hiddify-unifi-panel-maintain.timer; do
   install -m 0644 "$SOURCE/deploy/$unit" "$SYSTEMD/$unit"
 done
+install -m 0644 "$SOURCE/deploy/hiddify-unifi-tun@.service" "$TUN_UNIT"
 PYTHONPATH="$PACKAGE/lib" python3 -m compileall -q "$PACKAGE/lib/hiddify_unifi"
 systemctl daemon-reload
 systemctl start "$PANEL"
 systemctl is-active --quiet "$PANEL"
 PYTHONPATH="$PACKAGE/lib" python3 -m hiddify_unifi.panel_routes --sync
 CHANGED=0
-echo "Hiddify UniFi v0.1.0-alpha.3 product upgraded successfully."
+echo "Hiddify UniFi v0.1.0-alpha.4 product upgraded successfully."
 echo "Core, subscriptions UI and control API updated together."
 echo "No UniFi native VPN, PBR, WAN or AmneziaWG configuration changed."
 echo "Reconnect through the browser; reload the Hiddify page without cache."

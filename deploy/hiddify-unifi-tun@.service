@@ -1,0 +1,36 @@
+[Unit]
+Description=Hiddify UniFi experimental native TUN Core (slot %i)
+Documentation=https://github.com/iskyneon/hiddify-unifi
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=1
+
+[Service]
+Type=simple
+User=root
+Group=root
+UMask=0077
+WorkingDirectory=/data/hiddify-native
+ExecStart=/data/hiddify-native/bin/hiddify-core srun -c /data/hiddify-native/connections/%i/engine.json
+Restart=no
+TimeoutStopSec=15
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=true
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+PrivateTmp=true
+PrivateDevices=false
+DeviceAllow=/dev/net/tun rw
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ReadWritePaths=/data/hiddify-native
+MemoryMax=768M
+
+[Install]
+WantedBy=multi-user.target

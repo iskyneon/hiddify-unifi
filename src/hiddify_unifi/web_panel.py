@@ -19,7 +19,9 @@ import socketserver
 from urllib.parse import urlsplit
 
 from . import __version__
-from .engine import slot_spec
+from .engine import slot_spec, stage_engine_config
+from .bridge import stage_bridge, BridgeError
+from .native_dataplane import NativeDataplane, DataplaneError
 from .native import query_native_clients, NativeInventoryError
 from .namespace import Namespace, NamespaceError
 from .subscriptions import SubscriptionStore, SubscriptionError
@@ -104,7 +106,19 @@ class StateProvider:
                 "bridge_staged": (folder / "bridge-staging.json").is_file(),
                 "profile": profile, "pbr": pbr,
             })
+        try:
+            pilot = NativeDataplane(self.root).status()
+        except (OSError, ValueError):
+            pilot = {"state": "unavailable", "traffic_ready": False,
+                     "native_pbr_enabled": False}
+        try:
+            active_slot = NativePilot(self.root, api).inspect(1)
+        except (OSError, ValueError, AttributeError):
+            active_slot = {"state": "unavailable"}
         return {
+            "native_dataplane": pilot,
+            "native_pilot": active_slot,
+            "provision_disabled_supported": True,
             "version": __version__,
             "mode": "client-test",
             "native_menu_registered": False,
@@ -135,6 +149,81 @@ class StateProvider:
         if not isinstance(value, str) or not re.fullmatch(r"[a-fA-F0-9]{24}", value):
             raise PanelError("Select an existing LAN network")
         return NativePilot(self.root, LocalUniFiAPI(owner)).plan(slot, name, kind, value)
+
+
+    def native_action(self, owner: dict, path: str, data: dict) -> dict:
+        """Explicit, disabled-only native VPN/PBR experiment.
+
+        This handler never enables a UniFi VPN/PBR or starts host routing.
+        Only an authenticated local UniFi owner/admin can initiate it through
+        the CSRF-protected private UNIX socket.
+        """
+        if not isinstance(data, dict):
+            raise PanelError("Expected a JSON object")
+        if path == "/native/stage":
+            if set(data) != {"alias", "endpoint_id"}:
+                raise PanelError("Choose exactly one saved subscription endpoint")
+            if not isinstance(data["alias"], str) or not isinstance(data["endpoint_id"], str):
+                raise PanelError("Invalid selected server")
+            # Refuse replacing any existing staged identity. Changing a live
+            # WireGuard identity would strand native UniFi profiles.
+            root = self.root
+            folder = root / "connections/1"
+            if (folder / "engine.json").exists() or (folder / "bridge-staging.json").exists():
+                raise PanelError("Slot 1 is already staged; reconcile before changing identity")
+            core = root / "bin/hiddify-core"
+            staged = stage_engine_config(root, data["alias"], data["endpoint_id"],
+                                         1, str(core))
+            try:
+                bridge = stage_bridge(root, 1)
+            except Exception:
+                # The config is not activated; a partial stage must remain
+                # available for inspection rather than silently overwritten.
+                raise PanelError("Bridge staging incomplete; manual review required")
+            return {
+                "slot": 1, "state": "staged-only",
+                "engine_ready": staged["status"] == "staged-only",
+                "bridge_ready": bridge["status"] == "staged-only",
+                "native_profile_created": False,
+                "pbr_enabled": False,
+            }
+        if path in ("/native/plan", "/native/provision-disabled"):
+            expected = {"slot", "name", "target_type", "target_value"}
+            if path == "/native/provision-disabled":
+                expected.add("confirmed")
+            if set(data) != expected:
+                raise PanelError("Invalid native VPN request fields")
+            slot = data.get("slot")
+            if type(slot) is not int or slot != 1:
+                raise PanelError("Only pilot slot 1 is supported")
+            if data.get("target_type") != "NETWORK":
+                raise PanelError("Choose one explicit LAN network")
+            if not isinstance(data.get("target_value"), str) or not re.fullmatch(
+                    r"[a-fA-F0-9]{24}", data["target_value"]):
+                raise PanelError("Choose a valid LAN network")
+            if not isinstance(data.get("name"), str) or not 1 <= len(data["name"]) <= 64:
+                raise PanelError("Enter a native VPN profile name")
+            # Require both config bundles to be valid before even previewing
+            # a proposal that will appear in the native UniFi VPN Client list.
+            NativeDataplane(self.root).plan()
+            pilot = NativePilot(self.root, LocalUniFiAPI(owner))
+            if path == "/native/plan":
+                return pilot.plan(slot, data["name"], "NETWORK", data["target_value"])
+            if data.get("confirmed") is not True:
+                raise PanelError("Explicit disabled-only provisioning confirmation required")
+            return pilot.apply_disabled(slot, data["name"], "NETWORK",
+                                        data["target_value"], confirmed=True)
+        if path == "/native/inspect":
+            if data != {"slot": 1}:
+                raise PanelError("Only pilot slot 1 is supported")
+            state = NativePilot(self.root, LocalUniFiAPI(owner)).inspect(1)
+            return {"pilot": state, "dataplane": NativeDataplane(self.root).status()}
+        if path == "/native/rollback-disabled":
+            if data != {"slot": 1, "confirmed": True}:
+                raise PanelError("Explicit rollback confirmation required")
+            return NativePilot(self.root, LocalUniFiAPI(owner)).rollback_disabled(
+                1, confirmed=True)
+        raise PanelError("Unsupported native VPN operation")
 
 
     def client_action(self, owner: dict, path: str, data: dict) -> dict:
@@ -240,9 +329,13 @@ def make_handler(provider: StateProvider):
             if owner is None:
                 return self.reply({"error": "UniFi administrator session required"}, 403)
             paths = {"/plan", "/subscription/add", "/subscription/refresh",
-                     "/endpoints", "/client/start", "/client/stop", "/client/test"}
+                     "/endpoints", "/client/start", "/client/stop", "/client/test",
+                     "/native/stage", "/native/plan", "/native/provision-disabled",
+                     "/native/inspect", "/native/rollback-disabled"}
             if self.path not in paths:
                 return self.reply({"error": "Not found"}, 404)
+            if self.path.startswith("/native/") and not _same_origin(self):
+                return self.reply({"error": "Native UniFi operation requires same-origin admin session"}, 403)
             expected = self.headers.get("X-Expected-Csrf-Token", "")
             provided = self.headers.get("X-Provided-Csrf-Token", "")
             if not expected or not hmac.compare_digest(expected, provided):
@@ -258,10 +351,13 @@ def make_handler(provider: StateProvider):
                 data = json.loads(self.rfile.read(length))
                 if self.path == "/plan":
                     result = provider.plan(owner, data)
+                elif self.path.startswith("/native/"):
+                    result = provider.native_action(owner, self.path, data)
                 else:
                     result = provider.client_action(owner, self.path, data)
                 return self.reply(result)
-            except (PanelError, ProvisionError, UniFiAPIError, ClientError, SubscriptionError) as exc:
+            except (PanelError, ProvisionError, UniFiAPIError, ClientError,
+                    SubscriptionError, BridgeError, DataplaneError) as exc:
                 return self.reply({"error": str(exc)}, 400)
             except (ValueError, KeyError, TypeError):
                 return self.reply({"error": "Invalid JSON request"}, 400)

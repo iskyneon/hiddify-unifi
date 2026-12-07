@@ -2,7 +2,7 @@ name: Test Client Installer Integration (ARM64 simulated UniFi)
 
 on:
   push:
-    branches: [main]
+    branches: [main, native-gateway-pilot]
     paths:
       - install.sh
       - deploy/test-client.sh
@@ -12,6 +12,7 @@ on:
       - web/native-panel.js
       - src/hiddify_unifi/native_ui.py
       - deploy/preview.sh
+      - deploy/hiddify-unifi-tun@.service
       - deploy/hiddify-unifi-client.service
       - deploy/hiddify-unifi-panel.service
       - .github/workflows/test-install-integration.yml
@@ -50,7 +51,7 @@ jobs:
           case "$1" in
             is-enabled) exit 1 ;;
             is-active)
-              if [ "$3" = "hiddify-unifi-client.service" ]; then exit 3; fi
+              if [ "$3" = "hiddify-unifi-client.service" ] || [ "$3" = "hiddify-unifi-tun@1.service" ]; then exit 3; fi
               exit 0 ;;
             *) exit 0 ;;
           esac
@@ -108,7 +109,7 @@ jobs:
           root = Path("/data/hiddify-native/bin")
           info = json.loads((root / ".hiddify-unifi-core.json").read_text())
           assert info["distribution"] == "iskyneon/hiddify-unifi"
-          assert info["release"] == "v0.1.0-alpha.3"
+          assert info["release"] == "v0.1.0-alpha.4"
           assert info["sha256"] == hashlib.sha256((root / "hiddify-core").read_bytes()).hexdigest()
           PY
           sudo test -f /usr/share/hiddify-unifi-panel/index.html

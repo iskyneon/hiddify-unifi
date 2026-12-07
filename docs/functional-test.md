@@ -2,7 +2,7 @@
 
 This is the **first installable client**, not the previous monitoring-only panel.
 It downloads our **complete application release**
-([Hiddify UniFi v0.1.0-alpha.3](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.3)),
+([Hiddify UniFi v0.1.0-alpha.4](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.4)),
 with the precompiled Core in `src/bin`, validates the .run SHA-256 and embedded
 Core binary provenance, then installs an isolated
 systemd service and adds a local web panel behind UniFi's authenticated nginx
@@ -138,7 +138,7 @@ local client and the authenticated UI work on a real device.
 
 ## Native Settings → VPN with Amnezia UniFi 0.5.1
 
-Hiddify UniFi v0.1.0-alpha.3 stages its own native module at
+Hiddify UniFi v0.1.0-alpha.4 stages its own native module at
 `/data/hiddify-native/ui/native-panel.js` with a SHA-256 manifest.
 AmneziaWG v0.5.1's existing UI patch engine reads and composes it.
 No second patcher overwrites UniFi's vendor bundles.
@@ -160,3 +160,19 @@ If Connect returns HTTP 400 again, capture only non-secret status:
 
 Never share the private subscription URL, raw client.json, or unredacted
 Core logs.
+
+
+## Alpha.4 native disabled-only provisioning test
+
+Alpha.4 provides a new **UniFi Integration** tab inside the native Hiddify
+page. It can stage one private Hiddify Core + WireGuard bridge pair and,
+after an explicit preview and confirmation, create disabled native UniFi
+VPN Client and kill-switched disabled PBR objects.
+
+**Safety gates:** no native profile or PBR is enabled by these actions. Use
+one explicitly selected LAN only. Check both objects remain disabled in
+native UniFi Network before running any further tests.
+
+The isolated host-core pilot is maintained separately in branch
+`native-gateway-pilot`; its production activation has not been validated
+on UniFi OS 6.0.19 / Network 11.1.61 and must not run on the production gateway.

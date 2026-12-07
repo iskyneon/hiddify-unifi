@@ -67,7 +67,7 @@ jobs:
           from pathlib import Path
           marker=json.loads(Path('/data/hiddify-native/bin/.hiddify-unifi-core.json').read_text())
           binary=Path('/data/hiddify-native/bin/hiddify-core')
-          assert marker['release']=='v0.1.0-alpha.3'
+          assert marker['release']=='v0.1.0-alpha.4'
           assert marker['sha256']==hashlib.sha256(binary.read_bytes()).hexdigest()
           print('PASS: public release installed the verified ARM64 binary and native UI')
           PY
