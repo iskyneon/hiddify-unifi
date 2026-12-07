@@ -72,9 +72,14 @@ class HTTPContractTests(unittest.TestCase):
             Response({"_id": "d" * 24}),
         ]
         network = {"enabled": False, "name": "Hiddify VPN",
+                   "purpose": "vpn-client", "vpn_type": "wireguard-client",
+                   "wireguard_client_mode": "file",
+                   "wireguard_client_configuration_filename": "hiddify-unifi-1.conf",
                    "wireguard_client_configuration_file": "SECRET"}
         route = {"enabled": False, "kill_switch_enabled": True,
-                 "network_id": "c" * 24}
+                 "description": "hiddify-unifi-s1-pbr",
+                 "matching_target": "INTERNET", "network_id": "c" * 24,
+                 "target_devices": [{"type": "NETWORK", "network_id": "a" * 24}]}
         self.assertEqual(self.api.create_network(network)["_id"], "c" * 24)
         self.assertEqual(self.api.create_route(route)["_id"], "d" * 24)
         calls = [r for r in Connection.calls if r[0] == "request"]
@@ -82,6 +87,28 @@ class HTTPContractTests(unittest.TestCase):
                          [("POST", NETWORK_PATH), ("POST", ROUTE_PATH)])
         self.assertEqual(json.loads(calls[0][3]), network)
         self.assertEqual(json.loads(calls[1][3]), route)
+
+    def test_reject_unsafe_mutations_at_adapter_boundary(self):
+        for body in (
+            {"enabled": True, "purpose": "vpn-client"},
+            {"enabled": False, "purpose": "corporate"},
+            {"enabled": False, "purpose": "vpn-client", "vpn_type": "wireguard-client",
+             "wireguard_client_mode": "file",
+             "wireguard_client_configuration_filename": "amneziawg-1.conf",
+             "wireguard_client_configuration_file": "SECRET"},
+        ):
+            with self.subTest(body=body), self.assertRaises(UniFiAPIError):
+                self.api.create_network(body)
+        for body in (
+            {"enabled": True, "kill_switch_enabled": True},
+            {"enabled": False, "kill_switch_enabled": False},
+            {"enabled": False, "kill_switch_enabled": True,
+             "matching_target": "INTERNET", "description": "hiddify-unifi-s1-pbr",
+             "network_id": "c" * 24, "target_devices": [{"type": "ALL_CLIENTS"}]},
+        ):
+            with self.subTest(body=body), self.assertRaises(UniFiAPIError):
+                self.api.create_route(body)
+        self.assertEqual(len([r for r in Connection.calls if r[0] == "request"]), 0)
 
     def test_delete_uses_verified_id_and_only_approved_path(self):
         Connection.responses.extend([Response(b"", status=204), Response(b"", status=204)])
