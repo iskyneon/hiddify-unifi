@@ -52,6 +52,14 @@ If an API call is ambiguous (e.g. a timeout after the server accepted a
 request), the code does NOT blindly retry, guess IDs or delete an unknown
 resource. The journal and any disabled resources stay for manual inspection.
 
+## Read-only reconciliation
+
+NativePilot.inspect(slot) inventories the actual Network and PBR objects
+against the private journal. It returns only sanitised states such as
+`ready-disabled`, `incomplete` or `manual-review`, never keys, network
+object IDs or the raw UniFi payload. A missing or ambiguous object is not
+silently adopted; a future admin UI must present manual review instead.
+
 ## Rollback
 
 NativePilot.rollback_disabled(..., confirmed=True) first confirms:
