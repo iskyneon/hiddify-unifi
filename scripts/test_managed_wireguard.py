@@ -12,6 +12,7 @@ import hashlib
 import http.server
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -356,7 +357,9 @@ def production_health(port: int, identity: dict, native: str, core_pid: int):
     result = runtime.probe(port)
     if (result.get("healthy") is not True
             or not ipaddress.ip_address(result.get("public_ip", "")).is_global
-            or type(result.get("latency_ms")) is not int):
+            or type(result.get("latency_ms")) not in (int, float)
+            or not math.isfinite(result["latency_ms"]) or result["latency_ms"] <= 0
+            or result.get("success_count") != 1 or result.get("sample_count") != 1):
         raise ProofError("Production managed HTTPS health contract did not pass")
 
     def in_native_namespace(argv, **kwargs):
@@ -461,7 +464,10 @@ def main() -> int:
             proof.no_local_service_exposure(native)
             proof.stop()
             stopped_health = runtime.probe(selected["health_port"])
-            if stopped_health != {"healthy": False, "public_ip": None, "latency_ms": None}:
+            if (stopped_health.get("healthy") is not False
+                    or stopped_health.get("public_ip") is not None or stopped_health.get("latency_ms") is not None
+                    or stopped_health.get("success_count") != 0 or stopped_health.get("sample_count") != 1
+                    or not stopped_health.get("error_code")):
                 raise ProofError("Production health reported connectivity after Core stopped")
             if {path.name for path in (directory / "managed" / "1").iterdir()} != {
                     "core.json", "identity.json", "native-client.conf"}:

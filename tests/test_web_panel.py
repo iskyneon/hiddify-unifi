@@ -279,7 +279,7 @@ class PanelAuthTests(unittest.TestCase):
         headers = {**self.admin, "X-Expected-Csrf-Token": "token",
                    "X-Provided-Csrf-Token": "token"}
         invalid = (
-            (headers, "Native UniFi operation requires same-origin admin session"),
+            (headers, "This operation requires a same-origin UniFi admin session"),
             ({**headers, **self.csrf, "X-UserRole": "viewer"}, "UniFi administrator session required"),
             ({**headers, **self.csrf, "X-Provided-Csrf-Token": "wrong"},
              "Refresh the UniFi page: CSRF token is unavailable or expired"),
@@ -327,7 +327,7 @@ class PanelAuthTests(unittest.TestCase):
             status, response = self.request("POST", "/connections/enable", headers, payload)
         self.assertEqual(broken_writes, [True])
         self.assertEqual(status, 403)
-        self.assertEqual(response, {"error": "Native UniFi operation requires same-origin admin session"})
+        self.assertEqual(response, {"error": "This operation requires a same-origin UniFi admin session"})
         self.assertEqual(self.provider.calls, [])
 
     def test_broken_write_without_an_http_response_is_not_an_authorization_result(self):
