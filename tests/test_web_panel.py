@@ -29,6 +29,18 @@ class FakeProvider:
         return {"slot": body["slot"], "state": "planned-only",
                 "changes_made": False, "kill_switch": True}
 
+    def client_action(self, owner, path, body):
+        self.calls.append(("client_action", owner, path))
+        if path == "/client/start":
+            return {"state": "connected", "proxy_port": 53180, "pbr_enabled": False}
+        if path == "/client/stop":
+            return {"state": "stopped", "pbr_enabled": False}
+        if path == "/client/test":
+            return {"ok": True, "status": "passed", "via_proxy": True}
+        if path == "/subscription/add":
+            return {"alias": body.get("alias"), "count": 6}
+        return {"endpoints": []}
+
 
 class UnixHTTP(http.client.HTTPConnection):
     def __init__(self, path):
@@ -136,6 +148,48 @@ class PanelAuthTests(unittest.TestCase):
         self.assertEqual(status, 400)
         # The handler returns a sanitized error, never the malformed request.
         self.assertNotIn("private-url", json.dumps(body))
+
+    def test_authenticated_real_client_actions_over_unix_socket(self):
+        status, _ = self.request("GET", "/state", self.admin)
+        self.assertEqual(status, 200)
+        token = self.last_csrf
+        headers = {**self.admin, **self.csrf, "X-CSRF-Token": token}
+        start = {"alias": "test", "endpoint_id": "a" * 16}
+        status, body = self.request("POST", "/client/start", headers, start)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["state"], "connected")
+        self.assertFalse(body["pbr_enabled"])
+        status, body = self.request("POST", "/client/test", headers, {})
+        self.assertEqual(status, 200)
+        self.assertTrue(body["via_proxy"])
+        status, body = self.request("POST", "/client/stop", headers, {})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["state"], "stopped")
+        self.assertEqual(
+            [x[2] for x in self.provider.calls if x[0] == "client_action"],
+            ["/client/start", "/client/test", "/client/stop"])
+
+    def test_subscription_body_and_client_control_are_admin_and_csrf_protected(self):
+        sensitive = "https://sub.example.org/long-private-token"
+        body = {"alias": "demo", "url": sensitive}
+        status, response = self.request("POST", "/subscription/add",
+                                        {**self.admin, **self.csrf}, body)
+        self.assertEqual(status, 403)
+        status, response = self.request("POST", "/subscription/add",
+                                        {"X-UserId": "viewer", "X-UserRole": "viewer",
+                                         **self.csrf, "X-CSRF-Token": "a" * 64}, body)
+        self.assertEqual(status, 403)
+        self.request("GET", "/state", self.admin)
+        valid = {**self.admin, **self.csrf, "X-CSRF-Token": self.last_csrf}
+        status, response = self.request("POST", "/subscription/add", valid, body)
+        self.assertEqual(status, 200)
+        self.assertEqual(response["alias"], "demo")
+        self.assertNotIn(sensitive, json.dumps(response))
+        status, response = self.request("POST", "/client/start",
+                                        {**self.admin, **self.csrf,
+                                         "X-CSRF-Token": "b" * 64},
+                                        {"alias": "demo", "endpoint_id": "a" * 16})
+        self.assertEqual(status, 403)
 
     def test_static_ui_never_uses_innerhtml_to_render_untrusted_names(self):
         base = Path(__file__).resolve().parents[1] / "web"
