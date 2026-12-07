@@ -69,10 +69,8 @@ done
 exec 9>"$STATE/.client-control.lock"
 chmod 0600 "$STATE/.client-control.lock"
 flock -w 10 9 || { echo "Hiddify control operation in progress" >&2; exit 1; }
-if systemctl is-active --quiet "$SERVICE"; then
-  echo "Stop the diagnostic local proxy before upgrading" >&2
-  exit 1
-fi
+LOCAL_PROXY_ACTIVE=0
+if systemctl is-active --quiet "$SERVICE"; then LOCAL_PROXY_ACTIVE=1; fi
 if [[ -f "$TUN_UNIT" ]] && systemctl is-active --quiet 'hiddify-unifi-tun@1.service'; then
   echo "Stop the native pilot before upgrading components" >&2
   exit 1
@@ -146,6 +144,7 @@ restore() {
   if [[ "$QUIESCED" == 1 ]]; then
     systemctl start "$PANEL" || true
     if [[ -f "$SYSTEMD/$MANAGER" ]]; then systemctl start "$MANAGER" || true; fi
+    if [[ "$LOCAL_PROXY_ACTIVE" == 1 ]]; then systemctl start "$SERVICE" || true; fi
   fi
   rm -f "$STATE/bin/hiddify-core.new.$$" "$STATE/bin/.hiddify-unifi-core.json.stage"
   rm -rf "$TEMP"
@@ -174,6 +173,7 @@ done
 # profiles after the upgrade, including profiles toggled directly in UniFi.
 QUIESCED=1
 systemctl stop "$PANEL"
+if [[ "$LOCAL_PROXY_ACTIVE" == 1 ]]; then systemctl stop "$SERVICE"; fi
 if [[ -f "$SYSTEMD/$MANAGER" ]]; then systemctl stop "$MANAGER"; fi
 exec 7>"$STATE/.connections.lock"
 chmod 0600 "$STATE/.connections.lock"
