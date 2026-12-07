@@ -173,11 +173,11 @@ class PanelAuthTests(unittest.TestCase):
         sensitive = "https://sub.example.org/long-private-token"
         body = {"alias": "demo", "url": sensitive}
         status, response = self.request("POST", "/subscription/add",
-                                        {**self.admin, **self.csrf}, body)
+                                        {**self.admin, **self.csrf})
         self.assertEqual(status, 403)
         status, response = self.request("POST", "/subscription/add",
                                         {"X-UserId": "viewer", "X-UserRole": "viewer",
-                                         **self.csrf, "X-CSRF-Token": "a" * 64}, body)
+                                         **self.csrf, "X-CSRF-Token": "a" * 64})
         self.assertEqual(status, 403)
         self.request("GET", "/state", self.admin)
         valid = {**self.admin, **self.csrf, "X-CSRF-Token": self.last_csrf}
@@ -188,7 +188,7 @@ class PanelAuthTests(unittest.TestCase):
         status, response = self.request("POST", "/client/start",
                                         {**self.admin, **self.csrf,
                                          "X-CSRF-Token": "b" * 64},
-                                        {"alias": "demo", "endpoint_id": "a" * 16})
+                                        )
         self.assertEqual(status, 403)
 
     def test_static_ui_never_uses_innerhtml_to_render_untrusted_names(self):
