@@ -3,13 +3,16 @@
 **Experimental native Hiddify VPN client integration for UniFi gateways.**
 
 [![Python CI](https://github.com/iskyneon/hiddify-unifi/actions/workflows/ci.yml/badge.svg)](https://github.com/iskyneon/hiddify-unifi/actions/workflows/ci.yml)
+[![Routing Integration](https://github.com/iskyneon/hiddify-unifi/actions/workflows/route-guard.yml/badge.svg)](https://github.com/iskyneon/hiddify-unifi/actions/workflows/route-guard.yml)
+[![ARM64 Core](https://github.com/iskyneon/hiddify-unifi/actions/workflows/core-bundle.yml/badge.svg)](https://github.com/iskyneon/hiddify-unifi/actions/workflows/core-bundle.yml)
 ![status](https://img.shields.io/badge/status-pre--alpha-orange)
 ![target](https://img.shields.io/badge/target-Linux%20ARM64-blue)
 
 **Status: pre-alpha — not yet a functional VPN client or production installer.**
-The initial code implements local subscription management and a fail-closed,
-opt-in network namespace prototype. It does not modify native UniFi VPN clients,
-firewall rules, routes, PBR, or Network UI assets.
+Current code provides private subscriptions, offline single-proxy TUN and
+WireGuard bridge configuration staging, and an opt-in namespace-only ingress
+route guard. It does not change host WAN routes, native UniFi VPN clients,
+firewall rules, PBR policies, or Network UI assets.
 
 ## Planned features
 
@@ -30,10 +33,12 @@ Actual protocol and hardware support must be verified; this is a roadmap.
 | HTTPS subscription fetch / last-good refresh | Implemented |
 | Hiddify Core-powered parsing and endpoint inventory | Implemented |
 | Private 0600 storage and offline unit tests | Implemented |
-| Read-only UniFi environment checks | Implemented
+| Read-only UniFi environment checks | Implemented |
 | Native WireGuard client/port inventory | Implemented (no mutation) |
-| Independent fail-closed namespace prototype | Experimental; explicit opt-in |
-| Verified upstream Linux ARM64 binary bundle | GitHub Actions workflow; hardware untested |
+| Offline single-endpoint TUN config renderer | Implemented; no engine start on gateway |
+| Local WireGuard bridge configuration staging | Implemented; no host listener |
+| Namespace-only ingress route guard | Linux namespace integration tested |
+| Official ARM64 Hiddify Core test bundle | GitHub Actions, verified on Linux ARM64; UniFi untested |
 | Native PBR / encrypted dataplane | Not implemented |
 | UniFi Network settings panel | Not implemented |
 | Installer / release | Not implemented |
@@ -57,9 +62,19 @@ and a file containing an HTTPS subscription URL:
     hiddify-unifi --home /tmp/hiddify-dev subscription list
     hiddify-unifi --home /tmp/hiddify-dev subscription show myvpn
 
-For the isolated namespace preview:
+Choose an endpoint ID from the subscription listing. Stage an isolated TUN
+configuration and a local native WireGuard profile **offline**:
+
+    hiddify-unifi --home /tmp/hiddify-dev --core /path/to/hiddify-core engine render myvpn ENDPOINT_ID 1
+    hiddify-unifi --home /tmp/hiddify-dev bridge render 1
+
+The bridge step requires `wg` from wireguard-tools. Nothing is installed into
+UniFi Network by these commands.
+
+For the isolated namespace and route-guard preview:
 
     hiddify-unifi namespace plan
+    hiddify-unifi guard plan 1
 
 See [Development and safety](docs/development.md) before any test on a gateway.
 
