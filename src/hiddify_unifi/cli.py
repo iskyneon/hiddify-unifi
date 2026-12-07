@@ -15,6 +15,7 @@ from .namespace import Namespace, NamespaceError
 from .native import query_native_clients, NativeInventoryError
 from .engine import EngineConfigError, stage_engine_config, slot_spec
 from .routing import RouteGuard, RouteGuardError
+from .bridge import BridgeError, stage_bridge
 
 
 def doctor(core: str) -> dict:
@@ -73,6 +74,11 @@ def _parser() -> argparse.ArgumentParser:
     render.add_argument("--replace", action="store_true")
     native = sub.add_parser("native", help="Read-only UniFi VPN client inventory")
     native.add_subparsers(dest="action", required=True).add_parser("inspect")
+    bridge = sub.add_parser("bridge", help="Stage local UniFi WireGuard client config offline")
+    ba = bridge.add_subparsers(dest="action", required=True)
+    bs = ba.add_parser("render")
+    bs.add_argument("slot", type=int, choices=range(1, 5))
+    bs.add_argument("--replace", action="store_true")
     guard = sub.add_parser("guard", help="Namespace-only fail-closed ingress policy")
     ga = guard.add_subparsers(dest="action", required=True)
     for action in ("plan", "status", "arm"):
@@ -104,6 +110,8 @@ def main(argv: list[str] | None = None) -> int:
                                              args.slot, args.core, replace=args.replace)
         elif args.command == "native":
             result = query_native_clients()
+        elif args.command == "bridge":
+            result = stage_bridge(args.home, args.slot, replace=args.replace)
         elif args.command == "guard":
             guard = RouteGuard(args.home)
             if args.action == "plan":
@@ -143,9 +151,9 @@ def main(argv: list[str] | None = None) -> int:
                 result = {"removed": args.alias}
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
-    except (SubscriptionError, NamespaceError, NativeInventoryError, EngineConfigError, RouteGuardError, OSError) as exc:
+    except (SubscriptionError, NamespaceError, NativeInventoryError, EngineConfigError, RouteGuardError, BridgeError, OSError) as exc:
         # Never print an upstream exception chain or the secret URL.
-        if isinstance(exc, (SubscriptionError, NamespaceError, NativeInventoryError, EngineConfigError, RouteGuardError)):
+        if isinstance(exc, (SubscriptionError, NamespaceError, NativeInventoryError, EngineConfigError, RouteGuardError, BridgeError)):
             print("Error: " + str(exc), file=sys.stderr)
         else:
             print("Error: Unable to access local configuration", file=sys.stderr)
