@@ -190,12 +190,15 @@ class TestClient:
             result = self.runner("systemctl", "start", SERVICE, timeout=30)
             if result.returncode != 0:
                 raise ClientError("Hiddify Core failed to start; no UniFi routing was changed")
-            for _ in range(16):
+            for _ in range(24):
                 if not _service_active(self.runner):
                     raise ClientError("Hiddify Core exited during startup")
                 if self.probe(PORT):
                     return self.status()
                 time.sleep(0.25)
+            # If Core starts but fails to bind its proxy, do not leave a
+            # half-started service on the gateway.
+            self.runner("systemctl", "stop", SERVICE, timeout=20)
             raise ClientError("Hiddify Core did not open the local proxy port")
 
     def stop(self) -> dict:
