@@ -1,0 +1,32 @@
+name: Reproduce local WireGuard listener with policy-only routing
+
+on:
+  push:
+    branches: [managed-native-connections]
+    paths:
+      - ".github/workflows/policy-route-listener.yml"
+      - "scripts/test_policy_route_listener.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reproduce:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install disposable namespace tools
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wireguard-tools iproute2 util-linux
+      - name: Compare exact bundled Core listener under main and policy routing
+        env:
+          HIDDIFY_DISPOSABLE_CI: "1"
+        run: |
+          set -Eeuo pipefail
+          chmod +x src/bin/hiddify-core
+          sudo --preserve-env=HIDDIFY_DISPOSABLE_CI,GITHUB_ACTIONS,GITHUB_WORKSPACE \
+            env PYTHONPATH="$GITHUB_WORKSPACE/src" python3 scripts/test_policy_route_listener.py
