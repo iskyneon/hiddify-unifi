@@ -5,6 +5,7 @@
 [![Python CI](https://github.com/iskyneon/hiddify-unifi/actions/workflows/ci.yml/badge.svg)](https://github.com/iskyneon/hiddify-unifi/actions/workflows/ci.yml)
 [![Routing Integration](https://github.com/iskyneon/hiddify-unifi/actions/workflows/route-guard.yml/badge.svg)](https://github.com/iskyneon/hiddify-unifi/actions/workflows/route-guard.yml)
 [![ARM64 Core](https://github.com/iskyneon/hiddify-unifi/actions/workflows/core-bundle.yml/badge.svg)](https://github.com/iskyneon/hiddify-unifi/actions/workflows/core-bundle.yml)
+[![Live WG to TUN](https://github.com/iskyneon/hiddify-unifi/actions/workflows/live-wg-tun.yml/badge.svg)](https://github.com/iskyneon/hiddify-unifi/actions/workflows/live-wg-tun.yml)
 ![status](https://img.shields.io/badge/status-pre--alpha-orange)
 ![target](https://img.shields.io/badge/target-Linux%20ARM64-blue)
 
@@ -41,7 +42,10 @@ Actual protocol and hardware support must be verified; this is a roadmap.
 | Official ARM64 Hiddify Core test bundle | GitHub Actions, verified on Linux ARM64; UniFi untested |
 | Kernel WG -> Core TUN local dataplane | Verified on isolated Linux ARM64 CI; test harness only |
 | VLESS WS + XHTTP profile parsing | Verified on Linux ARM64 |
-| Remote proxy egress / native UniFi PBR | Not implemented |
+| **Live remote HTTPS and UDP DNS over WG → TUN** | **Verified on separate Linux ARM64 runners: VLESS WS, XHTTP, HTTP** |
+| **Crash fail-closed with working namespace WAN** | **Verified for all three transports on CI** |
+| Native UniFi profile cryptographic identity check | Implemented read-only; hardware pending |
+| Gateway egress service / native UniFi PBR | Not implemented |
 | UniFi Network settings panel | Not implemented |
 | Installer / release | Not implemented |
 
@@ -58,8 +62,11 @@ compatible endpoints. **The subscription URL is never committed or printed.**
 3. Review only sanitized transport results in the workflow log.
 
 See [Live subscription testing](docs/live-testing.md). Without the secret,
-this manual workflow will explicitly refuse to run. No remote nodes are
-automatically contacted by normal CI.
+the manual workflow explicitly refuses to run. The separate
+[Live WG → TUN end-to-end workflow](https://github.com/iskyneon/hiddify-unifi/actions/workflows/live-wg-tun.yml)
+runs only on changes to its own test files (or manual dispatch) and uses
+the existing secret. It makes actual outbound connections from disposable
+ARM64 GitHub runners; no gateway is modified.
 
 ## Development quick start
 
@@ -88,6 +95,14 @@ configuration and a local native WireGuard profile **offline**:
 
 The bridge step requires `wg` from wireguard-tools. Nothing is installed into
 UniFi Network by these commands.
+
+A staged profile can be compared *read-only* to native UniFi WireGuard
+client identity (key, peer, loopback endpoint and interface IP):
+
+    hiddify-unifi --home /data/hiddify-native native verify 1
+
+This command requires a staged native WireGuard config and an accessible
+UDAPI. It cannot create, overwrite or delete any native VPN or PBR object.
 
 For the isolated namespace and route-guard preview:
 

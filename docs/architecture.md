@@ -37,8 +37,10 @@ firewall and routing policies.
 
 ## Still missing
 
-- A safe host-to-namespace egress with explicit outbound-only NAT and firewall
-  rules. Without it, the Hiddify Core cannot reach remote proxy servers.
+- A production-safe host-to-namespace egress service with explicit outbound-only
+  firewall rules and rollback. A disposable Linux ARM64 CI egress and real
+  Hiddify transport have been verified; these test-specific NAT rules must not
+  be installed on UniFi.
 - Actual kernel WireGuard bridge *deployment* with host UDP listener restrictions.
   The kernel handshake and local WG-to-Core TUN packet delivery are verified
   on disposable GitHub runners, not yet on UniFi hardware. Standard wg

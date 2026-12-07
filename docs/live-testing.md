@@ -49,3 +49,36 @@ and crash fail-closed routing; the remote server test does not combine them.
 - Never paste subscription tokens into runner arguments or artifacts.
 
 Workflow: [Private Live Hiddify Subscription Test](../.github/workflows/live-subscription.yml).
+
+
+## Full encrypted dataplane test (WS / XHTTP / HTTP)
+
+Workflow: [Private Live WG to Hiddify End-to-End](../.github/workflows/live-wg-tun.yml).
+
+Uses the same HIDDIFY_SUBSCRIPTION_URL secret. On an isolated, disposable
+GitHub Linux ARM64 runner, each transport gets its own test job:
+
+1. Fetch and parse the private subscription, selecting the matching VLESS
+   transport without logging endpoint labels, keys or addresses.
+2. Start a synthetic UniFi-like native WireGuard client in a separate
+   namespace and a WireGuard bridge connected to the hidunifi namespace.
+3. Arm independent IPv4 and IPv6 blocking routes in the ingress table.
+4. Create test-only WAN egress via a dedicated veth pair and scoped NAT on
+   the disposable GitHub runner. The runner's default route is not changed.
+5. Start the genuine Hiddify Core TUN and verify that the simulated UniFi
+   client can send an HTTPS request to Cloudflare through the real proxy
+   (HTTP 204 expected); verify packets enter the Hiddify TUN.
+6. Verify real UDP DNS traffic from the simulated client passes through
+   the same WireGuard and Core TUN path.
+7. Terminate Core with SIGKILL and verify the ingress table falls back to
+   blackhole/unreachable even though the namespace still has WAN egress.
+
+This is a live functional test of Linux networking, not a UDM Pro
+installation. The NAT/firewall/route commands are **test-only** and must
+not be copied to a UniFi gateway. Production-ready egress reconciliation,
+native PBR ownership, UI and rollback remain separate milestones.
+
+Real-world result, 2026-12-07:
+[Three successful live transport jobs](https://github.com/iskyneon/hiddify-unifi/actions/runs/47833361840).
+
+No private URL or remote server IP is published.

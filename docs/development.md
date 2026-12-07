@@ -117,6 +117,19 @@ namespace* and confirms its packet counters increase. It does **not** prove
 remote VPN server access, DNS correctness or full TCP/UDP proxy traversal.
 No installation or host WAN modification is performed on a UniFi gateway.
 
+## Real proxy end-to-end verification (Linux CI only)
+
+A separate opt-in/relevant-code-change workflow runs the full path with
+an actual private subscription held as GitHub Actions Secret. Three jobs test
+VLESS/WS, VLESS/XHTTP and VLESS/HTTP. The disposable runner has a simulated
+native UniFi WireGuard client, isolated `hidunifi` WG bridge, real Core TUN,
+dedicated Linux veth egress and test-scoped NAT. Each requires actual HTTPS 204,
+UDP DNS and fail-closed routing after forced Core termination.
+
+[Passed 3/3 on 2026-12-07](https://github.com/iskyneon/hiddify-unifi/actions/runs/47833361840).
+This does not validate production UniFi OS integration or DNS leak protection
+on the gateway itself. Do not copy the disposable runner NAT rules into UniFi.
+
 ## Next engineering milestones
 
 1. Verify core binary and required libraries on a disposable UDM Pro environment.
