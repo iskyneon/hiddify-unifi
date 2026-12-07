@@ -30,7 +30,8 @@ Actual protocol and hardware support must be verified; this is a roadmap.
 | HTTPS subscription fetch / last-good refresh | Implemented |
 | Hiddify Core-powered parsing and endpoint inventory | Implemented |
 | Private 0600 storage and offline unit tests | Implemented |
-| Read-only UniFi environment checks | Implemented |
+| Read-only UniFi environment checks | Implemented
+| Native WireGuard client/port inventory | Implemented (no mutation) |
 | Independent fail-closed namespace prototype | Experimental; explicit opt-in |
 | Verified upstream Linux ARM64 binary bundle | GitHub Actions workflow; hardware untested |
 | Native PBR / encrypted dataplane | Not implemented |
@@ -44,6 +45,10 @@ On a development machine with Python 3.10+:
     python3 -m pip install -e .
     python3 -m unittest discover -s tests -v
     hiddify-unifi --home /tmp/hiddify-dev doctor
+
+On a UniFi gateway, native VPN capacity can be inspected without revealing keys:
+
+    hiddify-unifi native inspect
 
 For subscription validation, provide the official Hiddify Core CLI binary
 and a file containing an HTTPS subscription URL:

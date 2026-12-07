@@ -12,6 +12,7 @@ import sys
 from . import __version__
 from .subscriptions import SubscriptionError, SubscriptionStore
 from .namespace import Namespace, NamespaceError
+from .native import query_native_clients, NativeInventoryError
 
 
 def doctor(core: str) -> dict:
@@ -59,6 +60,8 @@ def _parser() -> argparse.ArgumentParser:
     remove = actions.add_parser("remove", help="Delete saved subscription")
     remove.add_argument("alias")
     actions.add_parser("list", help="List subscriptions without URLs or credentials")
+    native = sub.add_parser("native", help="Read-only UniFi VPN client inventory")
+    native.add_subparsers(dest="action", required=True).add_parser("inspect")
     network = sub.add_parser("namespace", help="Isolated namespace prototype; no VPN route")
     ns = network.add_subparsers(dest="action", required=True)
     ns.add_parser("plan", help="Print changes without applying them")
@@ -75,6 +78,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "doctor":
             result = doctor(args.core)
+        elif args.command == "native":
+            result = query_native_clients()
         elif args.command == "namespace":
             ns = Namespace(args.home)
             if args.action == "plan":
@@ -106,9 +111,9 @@ def main(argv: list[str] | None = None) -> int:
                 result = {"removed": args.alias}
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
-    except (SubscriptionError, NamespaceError, OSError) as exc:
+    except (SubscriptionError, NamespaceError, NativeInventoryError, OSError) as exc:
         # Never print an upstream exception chain or the secret URL.
-        if isinstance(exc, (SubscriptionError, NamespaceError)):
+        if isinstance(exc, (SubscriptionError, NamespaceError, NativeInventoryError)):
             print("Error: " + str(exc), file=sys.stderr)
         else:
             print("Error: Unable to access local configuration", file=sys.stderr)
