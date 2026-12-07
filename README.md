@@ -21,7 +21,9 @@ used to verify the one-command test installation.
 ## Install functional client + web UI in one command (experimental)
 
 The one-command bootstrap is [install.sh](install.sh).
-It installs the **real Hiddify Core v6.0.0 (SHA-256 pinned)**, a hardened
+It installs the **Hiddify Core v6.0.0 compiled from source by our GitHub Actions**
+([owned, SHA-256 pinned ARM64 Release](https://github.com/iskyneon/hiddify-unifi/releases/tag/core-v6.0.0-arm64-b1)),
+a hardened
 systemd service and the authenticated UniFi companion web panel. The client
 has a loopback-only SOCKS5/HTTP listener and does not change WAN, native UniFi
 VPN Client, PBR, or existing AmneziaWG objects. Hardware compatibility is

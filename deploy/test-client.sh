@@ -11,9 +11,12 @@ BIN="$STATE/bin/hiddify-core"
 SERVICE="hiddify-unifi-client.service"
 UNIT="/etc/systemd/system/$SERVICE"
 VERSION="v6.0.0"
-ARCHIVE="hiddify-core-linux-arm64.tar.gz"
-EXPECTED_SHA256="fa16d615468e15fff7b2e1da12b6c1d29864a0149e9ffd30a36bd08fdcc35cb5"
-URL="https://github.com/hiddify/hiddify-core/releases/download/$VERSION/$ARCHIVE"
+CORE_RELEASE="core-v6.0.0-arm64-b1"
+ARCHIVE="hiddify-unifi-core-v6.0.0-linux-arm64.tar.gz"
+EXPECTED_SHA256="ec9ee7e7e480f7f07a2a3899f8893527d481aceba996f232b151b4f8653da200"
+SOURCE_SHA="e2975bc3daf6a7571623637deebd9beb54fcfaba"
+RELEASE_BASE="https://github.com/iskyneon/hiddify-unifi/releases/download/$CORE_RELEASE"
+URL="$RELEASE_BASE/$ARCHIVE"
 MARKER="$STATE/bin/.hiddify-unifi-core.json"
 
 usage() {
@@ -98,7 +101,19 @@ PY
 
 # Verify all Python and frontend artifacts before any installation.
 bash "$SOURCE/deploy/preview.sh" --check
-echo "Fetching pinned official Hiddify Core $VERSION / linux-arm64"
+echo "Fetching source-built Hiddify Core $VERSION from iskyneon/hiddify-unifi Releases"
+# A versioned repo manifest pins the exact immutable release asset digest.
+python3 - "$SOURCE/src/bin/versions.json" "$CORE_RELEASE" "$ARCHIVE" "$EXPECTED_SHA256" "$SOURCE_SHA" <<'PY'
+import json,sys
+from pathlib import Path
+path,tag,archive,digest,source=sys.argv[1:]
+data=json.loads(Path(path).read_text())
+item=data["components"]["hiddify-core"]
+if (data.get("schema")!=1 or item["release_tag"]!=tag or item["archive"]!=archive
+        or item["sha256"]!=digest or item["source_commit"]!=source
+        or item["built_in"]!="iskyneon/hiddify-unifi GitHub Actions"):
+    raise SystemExit("Pinned release metadata mismatch; no gateway changes made")
+PY
 TMP="$(mktemp -d /tmp/hiddify-core-install.XXXXXX)"
 PANEL_INSTALLED=0
 CORE_INSTALLED=0
@@ -119,15 +134,28 @@ cleanup() {
 }
 trap 'cleanup "$?"' EXIT
 
+install -d -m 0700 "$TMP/dist" "$TMP/unpacked"
 curl --fail --location --silent --show-error --retry 3 --connect-timeout 12 \
-  --max-time 180 --output "$TMP/core.tar.gz" "$URL"
-printf '%s  %s\n' "$EXPECTED_SHA256" "$TMP/core.tar.gz" | sha256sum --check --status || {
-  echo "Official Hiddify Core SHA-256 verification failed" >&2; exit 1;
+  --max-time 180 --output "$TMP/dist/$ARCHIVE" "$URL"
+curl --fail --location --silent --show-error --retry 3 --connect-timeout 12 \
+  --max-time 60 --output "$TMP/dist/SHA256SUMS" "$RELEASE_BASE/SHA256SUMS"
+printf '%s  %s\n' "$EXPECTED_SHA256" "$TMP/dist/$ARCHIVE" | sha256sum --check --status || {
+  echo "Pinned own-repo Hiddify Core SHA-256 verification failed" >&2; exit 1;
 }
-mkdir -p "$TMP/unpacked"
-tar -xzf "$TMP/core.tar.gz" -C "$TMP/unpacked"
-CORE_SOURCE="$(find "$TMP/unpacked" -type f -name hiddify-core -print -quit)"
-[[ -n "$CORE_SOURCE" ]] || { echo "No upstream Hiddify Core executable in archive" >&2; exit 1; }
+( cd "$TMP/dist" && sha256sum --check SHA256SUMS ) || {
+  echo "GitHub Release asset manifest disagrees with pinned archive" >&2; exit 1;
+}
+tar -xzf "$TMP/dist/$ARCHIVE" -C "$TMP/unpacked"
+( cd "$TMP/unpacked" && sha256sum --check SHA256SUMS ) || {
+  echo "Internal Hiddify Core binary checksum failed" >&2; exit 1;
+}
+grep -Fq "Source SHA: $SOURCE_SHA" "$TMP/unpacked/BUILD-INFO.txt" || {
+  echo "Hiddify Core build provenance differs from pinned source" >&2; exit 1;
+}
+CORE_SOURCE="$TMP/unpacked/bin/hiddify-core"
+[[ -f "$CORE_SOURCE" && ! -L "$CORE_SOURCE" && -x "$CORE_SOURCE" ]] || {
+  echo "Compiled Hiddify Core executable missing from own release" >&2; exit 1;
+}
 
 # Only own /data/hiddify-native path. No UniFi or AWG routing changes.
 install -d -m 0700 "$STATE" "$STATE/bin" "$STATE/runtime"
@@ -143,7 +171,10 @@ from pathlib import Path
 import hashlib,json,sys
 binary,marker=map(Path,sys.argv[1:])
 payload={"schema":1,"owner":"hiddify-unifi-test",
-         "sha256":hashlib.sha256(binary.read_bytes()).hexdigest()}
+         "sha256":hashlib.sha256(binary.read_bytes()).hexdigest(),
+         "distribution":"iskyneon/hiddify-unifi",
+         "release":"core-v6.0.0-arm64-b1",
+         "source_sha":"e2975bc3daf6a7571623637deebd9beb54fcfaba"}
 marker.write_text(json.dumps(payload)+"\n")
 marker.chmod(0o600)
 PY

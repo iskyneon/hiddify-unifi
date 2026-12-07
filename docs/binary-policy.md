@@ -31,10 +31,14 @@ GitHub Actions also retains the build as a temporary artifact.
 Release assets are preferable to committing large binaries directly to Git.
 The release workflow refuses to replace an already published build tag.
 
-**Do not switch the gateway installer until the source build, executable
-smoke test, asset publication and release SHA256 have all been verified.**
-A failed or queued GitHub build must not leave the installer pointing at
-a missing release asset.
+Build `core-v6.0.0-arm64-b1` was compiled, tested and published:
+https://github.com/iskyneon/hiddify-unifi/releases/tag/core-v6.0.0-arm64-b1
+
+The release archive checksum is committed to
+`src/bin/versions.json`:
+`ec9ee7e7e480f7f07a2a3899f8893527d481aceba996f232b151b4f8653da200`.
+The installer verifies the committed SHA-256, release SHA256SUMS,
+internal executable SHA256SUMS and exact source commit before installation.
 
 ## UniFi device policy
 

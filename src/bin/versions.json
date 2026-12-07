@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "components": {
+    "hiddify-core": {
+      "version": "v6.0.0",
+      "build": "linux-arm64-purego-no-naive",
+      "built_in": "iskyneon/hiddify-unifi GitHub Actions",
+      "source_repository": "hiddify/hiddify-core",
+      "source_commit": "e2975bc3daf6a7571623637deebd9beb54fcfaba",
+      "release_tag": "core-v6.0.0-arm64-b1",
+      "archive": "hiddify-unifi-core-v6.0.0-linux-arm64.tar.gz",
+      "sha256": "ec9ee7e7e480f7f07a2a3899f8893527d481aceba996f232b151b4f8653da200"
+    }
+  }
+}

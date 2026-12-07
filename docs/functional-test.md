@@ -1,7 +1,10 @@
 # Functional test client + web UI (UDM Pro, experimental)
 
 This is the **first installable client**, not the previous monitoring-only panel.
-It downloads the pinned Hiddify Core v6.0.0 (ARM64), installs an isolated
+It downloads our own GitHub Actions ARM64 build of Hiddify Core v6.0.0
+([release](https://github.com/iskyneon/hiddify-unifi/releases/tag/core-v6.0.0-arm64-b1)),
+validates its pinned archive SHA-256, internal executable checksum and build
+provenance, then installs an isolated
 systemd service and adds a local web panel behind UniFi's authenticated nginx
 proxy. Core starts only after clicking Connect.
 
@@ -24,7 +27,7 @@ curl -fsSL "https://raw.githubusercontent.com/iskyneon/hiddify-unifi/main/instal
 
 The installer must show:
 - Read-only compatibility checks and Python/JS tests passed
-- Official Hiddify Core v6.0.0 archive SHA-256 verified
+- Hiddify Core v6.0.0 **compiled in iskyneon/hiddify-unifi Actions**, with SHA-256 verified
 - Core version check passed on this device
 - Hiddify web panel installed; native VPN/PBR untouched
 
