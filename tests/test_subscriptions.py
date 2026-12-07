@@ -96,6 +96,15 @@ class SubscriptionTests(unittest.TestCase):
         self.assertEqual(actual[0]["name"], "NL")
         self.assertEqual(len(actual[0]["id"]), 16)
 
+    def test_structured_core_diagnostic_prefix(self):
+        from hiddify_unifi.subscriptions import parse_config_with_core
+        from unittest.mock import patch
+        output = b'Convert using singbox\\n{"outbounds":[{"type":"vless","tag":"NL"}]}'
+        with patch("hiddify_unifi.subscriptions.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = output
+            self.assertEqual(parse_config_with_core(b'{"outbounds":[]}', "fake")["outbounds"][0]["tag"], "NL")
+
     def test_no_core_error_details_leaked(self):
         core = self.root / "bad-core"
         core.write_text("#!/usr/bin/env python3\nimport sys\nprint('secret',file=sys.stderr)\nsys.exit(1)\n")

@@ -133,8 +133,11 @@ def stage_engine_config(root: Path | str, alias: str, endpoint_id: str,
     # Upstream parse validates that generated JSON can be read by the core.
     # A fixture parser can be injected by unit tests without a live subprocess.
     validated = parse(payload, core_binary)
-    if not isinstance(validated, dict) or not isinstance(validated.get("outbounds"), list):
-        raise EngineConfigError("Generated configuration validation failed")
+    if (not isinstance(validated, dict) or not isinstance(validated.get("outbounds"), list)
+            or not any(isinstance(item, dict) and item.get("tag") == config["route"]["final"]
+                       and item.get("type") == config["outbounds"][0]["type"]
+                       for item in validated["outbounds"])):
+        raise EngineConfigError("Generated outbound configuration validation failed")
     folder = root / "connections" / str(slot)
     manifest_path = folder / "staging.json"
     if manifest_path.exists():

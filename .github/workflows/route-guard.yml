@@ -1,0 +1,49 @@
+name: Namespace Routing Integration
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/route-guard.yml"
+      - "src/hiddify_unifi/namespace.py"
+      - "src/hiddify_unifi/routing.py"
+      - "src/hiddify_unifi/engine.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  netns:
+    name: Verify ingress cannot escape to an egress-only dummy interface
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Create test-only namespace and arm IPv4/IPv6 guards
+        run: |
+          set -Eeuo pipefail
+          trap 'sudo ip netns del hidunifi 2>/dev/null || true' EXIT
+          sudo env PYTHONPATH="$GITHUB_WORKSPACE/src" python3 -m hiddify_unifi.cli \
+            --home "$RUNNER_TEMP/hiddify-guard" namespace prepare --confirm-experimental
+          sudo env PYTHONPATH="$GITHUB_WORKSPACE/src" python3 -m hiddify_unifi.cli \
+            --home "$RUNNER_TEMP/hiddify-guard" guard arm 1 --confirm-experimental
+          sudo ip netns exec hidunifi ip link add hidb1 type dummy
+          sudo ip netns exec hidunifi ip addr add 10.254.244.5/30 dev hidb1
+          sudo ip netns exec hidunifi ip link set hidb1 up
+          sudo ip netns exec hidunifi ip link add hidout type dummy
+          sudo ip netns exec hidunifi ip link set hidout up
+          sudo ip netns exec hidunifi ip -4 route replace default dev hidout
+
+          # Simulate that Hiddify Core will have an egress route available.
+          # An unguarded packet could follow hidout, but traffic arriving on
+          # hidb1 MUST hit its separate blackhole table.
+          sudo ip netns exec hidunifi ip -4 route get 203.0.113.100 | grep 'hidout'
+          if sudo ip netns exec hidunifi ip -4 route get 203.0.113.100 \
+                from 10.254.244.6 iif hidb1; then
+            echo "FAIL: traffic arriving from native UniFi bridge escaped" >&2
+            exit 1
+          fi
+          sudo ip netns exec hidunifi ip -4 route show table 2401 | grep 'blackhole default'
+          sudo ip netns exec hidunifi ip -6 route show table 2401 | grep 'unreachable default'
+          echo "Namespace-only fail-closed routing verified with simulated egress"

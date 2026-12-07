@@ -71,6 +71,16 @@ jobs:
           (tmp / "isolated-tun.json").write_bytes(config_bytes(rendered))
           print("Offline single-proxy TUN config rendered")
           PY
-          ./bin/hiddify-core parse "$RUNNER_TEMP/isolated-tun.json" > "$RUNNER_TEMP/validated-tun.json"
-          python3 -c "import json,os; x=json.load(open(os.path.join(os.environ['RUNNER_TEMP'],'validated-tun.json'))); assert x['inbounds'][0]['type']=='tun'; print('Hiddify Core accepted isolated TUN configuration')"
+          PYTHONPATH="$GITHUB_WORKSPACE/src" python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from hiddify_unifi.subscriptions import parse_config_with_core
+          temp = Path(os.environ["RUNNER_TEMP"])
+          config = (temp / "isolated-tun.json").read_bytes()
+          # Upstream parse validates proxy definitions, but deliberately strips
+          # inbounds/route; do not misrepresent this as live TUN validation.
+          parsed = parse_config_with_core(config, "./bin/hiddify-core")
+          assert any(x.get("type") == "vless" for x in parsed["outbounds"])
+          print("Hiddify Core accepted isolated VLESS outbound; TUN runtime not yet verified")
+          PY
 
