@@ -8,7 +8,6 @@ Manage subscription servers through native UniFi VPN profiles, assign routing po
 
 [![release](https://img.shields.io/badge/release-0.3.2b-blue)](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.3.2b)
 ![channel](https://img.shields.io/badge/channel-Beta-orange)
-![platform](https://img.shields.io/badge/platform-UniFi%20OS-informational)
 ![architecture](https://img.shields.io/badge/architecture-ARM64-informational)
 
 ---
