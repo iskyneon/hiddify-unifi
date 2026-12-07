@@ -1,0 +1,38 @@
+name: One-command Installer Smoke (ARM64)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - install.sh
+      - deploy/preview.sh
+      - .github/workflows/bootstrap.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap:
+    name: Fetch public repo and run read-only bootstrap preflight
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - name: Validate standalone shell installer
+        run: |
+          set -Eeuo pipefail
+          bash -n install.sh
+          bash -n deploy/preview.sh
+          bash install.sh --help
+      - name: Download real public GitHub archive and execute safe preflight
+        run: |
+          set -Eeuo pipefail
+          bash install.sh --check
+      - name: Confirm bootstrap does not install a gateway panel
+        run: |
+          set -Eeuo pipefail
+          test ! -e /opt/hiddify-unifi
+          test ! -e /usr/share/hiddify-unifi-panel
+          test ! -e /etc/systemd/system/hiddify-unifi-panel.service
+          echo "PASS: bootstrap --check made no panel installation changes"
