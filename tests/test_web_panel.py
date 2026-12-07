@@ -50,8 +50,7 @@ class PanelAuthTests(unittest.TestCase):
         self.addCleanup(self.stop_server)
         self.admin = {"X-UserId": "admin-123", "X-UserRole": "owner"}
         self.csrf = {"Origin": "https://unifi.example.org",
-                     "Host": "unifi.example.org", "X-Expected-Csrf-Token": "token_secret_123",
-                     "X-Provided-Csrf-Token": "token_secret_123"}
+                     "Host": "unifi.example.org"}
     def stop_server(self):
         self.server.shutdown()
         self.server.server_close()
@@ -67,6 +66,7 @@ class PanelAuthTests(unittest.TestCase):
             client.request(method, path, body=body, headers=request_headers)
             response = client.getresponse()
             raw = response.read()
+            self.last_csrf = response.getheader("X-CSRF-Token") or ""
             return response.status, json.loads(raw)
         finally:
             client.close()
@@ -94,16 +94,22 @@ class PanelAuthTests(unittest.TestCase):
                    "target_value": "a" * 24}
         status, _ = self.request("POST", "/plan", self.admin, payload)
         self.assertEqual(status, 403)
+        status, _ = self.request("GET", "/state", self.admin)
+        self.assertEqual(status, 200)
+        token = self.last_csrf
+        self.assertEqual(len(token), 64)
+        self.provider.calls.clear()
         status, _ = self.request("POST", "/plan",
                                   {**self.admin, **self.csrf,
-                                   "Origin": "https://evil.example.org"}, payload)
+                                   "Origin": "https://evil.example.org",
+                                   "X-CSRF-Token": token}, payload)
         self.assertEqual(status, 403)
         status, _ = self.request("POST", "/plan",
                                   {**self.admin, **self.csrf,
-                                   "X-Provided-Csrf-Token": "bad-token"}, payload)
+                                   "X-CSRF-Token": "bad-token"}, payload)
         self.assertEqual(status, 403)
         status, body = self.request("POST", "/plan",
-                                    {**self.admin, **self.csrf}, payload)
+                                    {**self.admin, **self.csrf, "X-CSRF-Token": token}, payload)
         self.assertEqual(status, 200)
         self.assertEqual(body["state"], "planned-only")
         self.assertEqual(len(self.provider.calls), 1)
@@ -120,8 +126,10 @@ class PanelAuthTests(unittest.TestCase):
         self.assertEqual(self.provider.calls, [])
 
     def test_invalid_request_and_never_echo_secrets(self):
+        self.request("GET", "/state", self.admin)
+        token = self.last_csrf
         status, body = self.request("POST", "/plan",
-                                    {**self.admin, **self.csrf},
+                                    {**self.admin, **self.csrf, "X-CSRF-Token": token},
                                     {"subscription": "https://private-url/token"})
         self.assertEqual(status, 400)
         # The handler returns a sanitized error, never the malformed request.
@@ -163,7 +171,7 @@ class StateProviderTests(unittest.TestCase):
             self.assertTrue(state["network_api_available"])
             self.assertEqual(state["targets"], [{"id": "a" * 24, "name": "Office"}])
             self.assertEqual(len(state["slots"]), 4)
-            self.assertEqual(state["mode"], "read-only")
+            self.assertEqual(state["mode"], "client-test")
             self.assertFalse(state["activation_supported"])
             self.assertNotIn("SECRET_SHOULD_NOT_APPEAR", json.dumps(state))
 
