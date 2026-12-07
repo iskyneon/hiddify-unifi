@@ -1,0 +1,100 @@
+"""Read-only gateway diagnostics and private subscription administration."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+from . import __version__
+from .subscriptions import SubscriptionError, SubscriptionStore
+
+
+def doctor(core: str) -> dict:
+    components = {tool: shutil.which(tool) is not None
+                  for tool in ("ip", "wg", "systemctl", "ubios-udapi-client")}
+    core_path = shutil.which(core) if "/" not in core else (core if Path(core).is_file() else None)
+    core_version = None
+    if core_path:
+        try:
+            result = subprocess.run([core, "version"], capture_output=True, text=True, timeout=8)
+            if result.returncode == 0:
+                core_version = result.stdout.splitlines()[0][:160]
+        except (OSError, subprocess.TimeoutExpired, IndexError):
+            pass
+    return {
+        "project_version": __version__,
+        "arch": platform.machine(),
+        "platform": platform.system(),
+        "core_present": bool(core_path),
+        "core_version": core_version,
+        "commands": components,
+        "amnezia_unifi_installed": Path("/data/awg-native").exists(),
+        "changes_made": False,
+    }
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="hiddify-unifi",
+                                     description="Experimental UniFi subscription control plane (no VPN installation)")
+    parser.add_argument("--home", default=os.environ.get("HIDDIFY_UNIFI_HOME", "/data/hiddify-native"))
+    parser.add_argument("--core", default=os.environ.get("HIDDIFY_UNIFI_CORE", "/data/hiddify-native/bin/HiddifyCli"))
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("doctor", help="Read-only gateway checks")
+    subscription = sub.add_parser("subscription", help="Manage local subscription data")
+    actions = subscription.add_subparsers(dest="action", required=True)
+    add = actions.add_parser("add", help="Fetch and validate a subscription before storing it")
+    add.add_argument("alias")
+    url_args = add.add_mutually_exclusive_group(required=True)
+    url_args.add_argument("--url-file", help="Path containing HTTPS URL (recommended)")
+    url_args.add_argument("--url", help="HTTPS URL; WARNING: visible in shell history and process list")
+    refresh = actions.add_parser("refresh", help="Refresh atomically, retaining last good data on failure")
+    refresh.add_argument("alias")
+    show = actions.add_parser("show", help="Show endpoints, but not secrets or URL")
+    show.add_argument("alias")
+    remove = actions.add_parser("remove", help="Delete saved subscription")
+    remove.add_argument("alias")
+    actions.add_parser("list", help="List subscriptions without URLs or credentials")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        if args.command == "doctor":
+            result = doctor(args.core)
+        else:
+            store = SubscriptionStore(args.home, core_binary=args.core)
+            if args.action == "add":
+                if args.url_file:
+                    url = (sys.stdin.read() if args.url_file == "-" else
+                           Path(args.url_file).read_text(encoding="utf-8")).strip()
+                else:
+                    print("Warning: --url exposes the subscription in shell history", file=sys.stderr)
+                    url = args.url
+                result = store.add(args.alias, url)
+            elif args.action == "refresh":
+                result = store.refresh(args.alias)
+            elif args.action == "show":
+                result = store.show(args.alias)
+            elif args.action == "list":
+                result = store.list()
+            elif args.action == "remove":
+                store.remove(args.alias)
+                result = {"removed": args.alias}
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+    except (SubscriptionError, OSError) as exc:
+        # Never print an upstream exception chain or the secret URL.
+        if isinstance(exc, SubscriptionError):
+            print("Error: " + str(exc), file=sys.stderr)
+        else:
+            print("Error: Unable to access local configuration", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
