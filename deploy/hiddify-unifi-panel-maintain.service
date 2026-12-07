@@ -1,0 +1,7 @@
+[Unit]
+Description=Maintain read-only Hiddify UniFi nginx routes after UniFi regenerates configuration
+After=nginx.service unifi-core.service
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 /opt/hiddify-unifi/lib/hiddify_unifi/panel_routes.py --sync

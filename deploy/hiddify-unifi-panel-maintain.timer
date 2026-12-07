@@ -1,0 +1,8 @@
+[Unit]
+Description=Reconcile read-only Hiddify panel route in UniFi-generated nginx
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=35s
+Unit=hiddify-unifi-panel-maintain.service
+[Install]
+WantedBy=timers.target

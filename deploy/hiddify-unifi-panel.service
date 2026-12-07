@@ -1,0 +1,30 @@
+[Unit]
+Description=Hiddify UniFi experimental read-only administration panel
+After=network-online.target nginx.service unifi.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=nginx
+RuntimeDirectory=hiddify-unifi-panel
+RuntimeDirectoryMode=0750
+UMask=0077
+Environment=PYTHONPATH=/opt/hiddify-unifi/lib
+ExecStart=/usr/bin/python3 -m hiddify_unifi.web_panel --serve-readonly
+Restart=on-failure
+RestartSec=8
+TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/run/hiddify-unifi-panel
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target
