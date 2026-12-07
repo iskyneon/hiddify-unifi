@@ -25,3 +25,4 @@ tar -xzf "$WORK/package.tar.gz" -C "$WORK"
   exit 1
 }
 bash "$WORK/package/deploy/product.sh" "$@"
+exit 0
