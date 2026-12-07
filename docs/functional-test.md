@@ -2,7 +2,7 @@
 
 This is the **first installable client**, not the previous monitoring-only panel.
 It downloads our **complete application release**
-([Hiddify UniFi v0.1.0-alpha.1](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.1)),
+([Hiddify UniFi v0.1.0-alpha.2](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.2)),
 with the precompiled Core in `src/bin`, validates the .run SHA-256 and embedded
 Core binary provenance, then installs an isolated
 systemd service and adds a local web panel behind UniFi's authenticated nginx
@@ -134,3 +134,29 @@ Technical validation:
 
 The next stage is the native WireGuard/PBR gateway dataplane, after this
 local client and the authenticated UI work on a real device.
+
+
+## Native Settings → VPN with Amnezia UniFi 0.5.1
+
+Hiddify UniFi v0.1.0-alpha.2 stages its own native module at
+`/data/hiddify-native/ui/native-panel.js` with a SHA-256 manifest.
+AmneziaWG v0.5.1's existing UI patch engine reads and composes it.
+No second patcher overwrites UniFi's vendor bundles.
+
+**Upgrade order on an existing UDM Pro:**
+1. Disconnect Hiddify. Upgrade the full Hiddify product to alpha.2 with
+   `sh /tmp/hiddify-install.sh --upgrade-test` after downloading the newest
+   root installer from `main`.
+2. Back up the gateway's UniFi configuration. The AmneziaWG upgrade briefly
+   restarts its own service. Run the official Amnezia UniFi v0.5.1 installer.
+3. Hard-refresh UniFi Network. Open **Settings → VPN → Hiddify Client**
+   beside **AmneziaWG Client**.
+
+The old standalone Hiddify page remains as a diagnostic fallback.
+
+If Connect returns HTTP 400 again, capture only non-secret status:
+
+`systemctl show hiddify-unifi-client.service --property=ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,NRestarts --no-pager`
+
+Never share the private subscription URL, raw client.json, or unredacted
+Core logs.

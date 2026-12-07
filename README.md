@@ -18,12 +18,36 @@ in the authenticated UniFi companion panel. **Gateway LAN routing via native
 UniFi VPN Client / PBR is not enabled.** No production UDM Pro has yet been
 used to verify the one-command test installation.
 
+## Native UniFi Network integration (AmneziaWG-cooperative)
+
+**Hiddify UniFi v0.1.0-alpha.2** includes its own React module,
+[web/native-panel.js](web/native-panel.js), with native UniFi controls.
+The module is staged in private Hiddify-owned storage and never writes
+vendor JS or AmneziaWG-owned patched assets.
+
+**Amnezia UniFi v0.5.1** now supports composing this optional
+checksum-verified module alongside its own settings tab with **one owner of
+the UI patch**. To enable the native tab on a gateway already running
+AmneziaWG v0.5.0, upgrade Hiddify to alpha.2 first; then upgrade
+AmneziaWG to v0.5.1. Without the extension, AWG's UI stays unchanged.
+
+The native Hiddify tab is located at:
+`UniFi Network → Settings → VPN → Hiddify Client`.
+AmneziaWG's own upgrade may briefly restart its VPN services;
+avoid doing it during important traffic.
+
+**Scope:** real subscriptions, Connect/Disconnect and HTTPS 204 through
+a local-only Hiddify proxy. Transparent LAN PBR is not active in this test
+release. HTTP 400 during Connect is now reported with a sanitized systemd
+result/exit code rather than disappearing after refresh; a real UDM Pro
+process failure still needs on-device verification.
+
 ## Install functional client + web UI in one command (experimental)
 
 The one-command bootstrap is [install.sh](install.sh).
 Like `amnezia-unifi`, our ARM64 binary is committed to
 [src/bin/hiddify-core](src/bin/hiddify-core), and the complete product
-is published as **[Hiddify UniFi v0.1.0-alpha.1](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.1)**.
+is published as **[Hiddify UniFi v0.1.0-alpha.2](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.2)**.
 The installer downloads one verified `.run` containing the precompiled Core,
 Python backend, HTML/CSS/JS panel and systemd services. It installs a hardened
 systemd service and the authenticated UniFi companion web panel. The client
