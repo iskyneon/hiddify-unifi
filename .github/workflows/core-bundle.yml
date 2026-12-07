@@ -27,3 +27,25 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
           retention-days: 7
+
+  smoke-arm64:
+    name: Execute bundled core on Linux ARM64 runner
+    needs: bundle
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - name: Fetch verified bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: hiddify-core-v6.0.0-linux-arm64-verified
+          path: artifacts
+      - name: Verify the ARM64 executable starts
+        run: |
+          set -Eeuo pipefail
+          mkdir core
+          tar -xzf artifacts/hiddify-unifi-core-v6.0.0-linux-arm64.tar.gz -C core
+          cd core
+          sha256sum --check SHA256SUMS
+          ./bin/hiddify-core version
+          ./bin/hiddify-core --help >/dev/null
+

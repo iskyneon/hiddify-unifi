@@ -52,8 +52,9 @@ GitHub Actions > ARM64 Hiddify Core Bundle packages the **official released
 binary**, not a locally compiled version. The pinned release is
 hiddify/hiddify-core v6.0.0 with SHA-256
 fa16d615468e15fff7b2e1da12b6c1d29864a0149e9ffd30a36bd08fdcc35cb5.
-The script refuses a checksum mismatch or unexpected architecture. Bundles
-are CI test artifacts, not installation packages.
+The script refuses a checksum mismatch or unexpected architecture. A second
+job executes the binary on an actual Linux ARM64 GitHub runner. Bundles are
+CI test artifacts, not installation packages. The upstream license is included.
 
 The official linux-arm64 release contains a standalone hiddify-core executable.
 Its companion libcronet.so, when present, is preserved beside the executable.

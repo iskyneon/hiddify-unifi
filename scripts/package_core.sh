@@ -37,6 +37,10 @@ COMPANION="$(dirname "$CORE_BIN")/libcronet.so"
 if [[ -f "$COMPANION" ]]; then
     install -m 0644 "$COMPANION" "$TMP/bundle/bin/libcronet.so"
 fi
+curl --fail --location --silent --show-error --retry 3 \
+    --output "$TMP/bundle/LICENSE-HIDDIFY-CORE.md" \
+    "https://raw.githubusercontent.com/hiddify/hiddify-core/v6.0.0/LICENSE.md"
+grep -q "GNU GENERAL PUBLIC LICENSE" "$TMP/bundle/LICENSE-HIDDIFY-CORE.md"
 cat > "$TMP/bundle/NOT-INSTALLABLE.txt" <<'NOTICE'
 Experimental Hiddify UniFi test artifact.
 Upstream version v6.0.0 verified against release SHA-256.
