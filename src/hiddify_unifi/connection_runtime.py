@@ -26,6 +26,49 @@ from .subscriptions import atomic_write
 
 DEFAULT_ROOT = Path("/data/hiddify-native")
 HEALTH_URL = "https://1.1.1.1/cdn-cgi/trace"
+LOCAL_WIREGUARD_ERROR = "local-wireguard-listener"
+LOCAL_WIREGUARD_MESSAGE = "Local WireGuard listener is unavailable"
+
+
+class LocalWireGuardUnavailable(ConnectionError):
+    def __init__(self):
+        super().__init__(LOCAL_WIREGUARD_MESSAGE)
+
+
+def process_owns_udp_port(pid: int, port: int, proc_root=Path("/proc")) -> bool:
+    """Require a UDP socket in this process's namespace and its own fd table.
+
+    /proc/PID/net/udp lists the entire network namespace, so a port match alone
+    could belong to another process. Neither socket addresses nor fd contents
+    are returned or logged.
+    """
+    if type(pid) is not int or pid <= 0 or type(port) is not int or not 1 <= port <= 65535:
+        return False
+    path = Path(proc_root) / str(pid)
+    try:
+        owned = set()
+        for descriptor in (path / "fd").iterdir():
+            try:
+                target = str(descriptor.readlink())
+            except OSError:
+                continue  # A descriptor may close while the directory is read.
+            if target.startswith("socket:[") and target.endswith("]") and target[8:-1].isdigit():
+                owned.add(target[8:-1])
+        if not owned:
+            return False
+        for table in ("udp", "udp6"):
+            try:
+                lines = (path / "net" / table).read_text(encoding="ascii").splitlines()
+            except FileNotFoundError:
+                continue  # IPv6 may be disabled on this kernel.
+            for line in lines[1:]:
+                fields = line.split()
+                if len(fields) >= 10 and fields[9] in owned:
+                    if int(fields[1].rsplit(":", 1)[1], 16) == port:
+                        return True
+    except (OSError, ValueError, IndexError, UnicodeError):
+        return False
+    return False
 
 
 def read_native_handshakes(runner=None) -> list[tuple[str, str, int]]:
@@ -69,6 +112,8 @@ def connection_state(record, now):
         return "disabled", ""
     if not record.get("native_enabled"):
         return "connecting", "Waiting for native VPN provisioning"
+    if record.get("engine_error") == LOCAL_WIREGUARD_ERROR:
+        return "offline", LOCAL_WIREGUARD_MESSAGE
     checked = record.get("health_checked")
     fresh = type(checked) in (float, int) and 0 <= now - checked <= 45
     if record.get("healthy") is not True or not fresh:
@@ -86,8 +131,9 @@ def connection_state(record, now):
 
 
 class SystemRuntime:
-    def __init__(self, runner=None):
+    def __init__(self, runner=None, *, proc_root=Path("/proc")):
         self.runner = runner or subprocess.run
+        self.proc_root = Path(proc_root)
 
     @staticmethod
     def unit(slot):
@@ -102,20 +148,49 @@ class SystemRuntime:
     def active(self, slot):
         return self._run(["systemctl", "is-active", "--quiet", self.unit(slot)], 8).returncode == 0
 
+    def _main_pid(self, slot):
+        result = self._run(["systemctl", "show", "--property=MainPID", "--value", self.unit(slot)], 8)
+        try:
+            pid = int(result.stdout.strip())
+            return pid if result.returncode == 0 and pid > 0 else None
+        except (ValueError, TypeError):
+            return None
+
+    def ensure_local_listener(self, slot, *, expected_pid=None):
+        """Check readiness without starting or restarting a process after health."""
+        try:
+            pid = self._main_pid(slot)
+            ready = (pid is not None and (expected_pid is None or pid == expected_pid)
+                     and self.active(slot)
+                     and process_owns_udp_port(pid, 53000 + slot, self.proc_root)
+                     and self._main_pid(slot) == pid)
+        except ConnectionError:
+            ready = False
+        if not ready:
+            raise LocalWireGuardUnavailable()
+        return pid
+
     def start(self, slot):
         if not self.active(slot):
             self._run(["systemctl", "reset-failed", self.unit(slot)], 8)
             if self._run(["systemctl", "start", self.unit(slot)]).returncode:
                 raise ConnectionError("The managed Hiddify engine could not start")
         deadline = time.monotonic() + 10
+        local_ready = False
         while time.monotonic() < deadline:
             if not self.active(slot):
                 raise ConnectionError("The managed Hiddify engine exited during startup")
+            pid = self._main_pid(slot)
+            local_ready = process_owns_udp_port(pid, 53000 + slot, self.proc_root)
             try:
                 with socket.create_connection(("127.0.0.1", 53100 + slot), timeout=.25):
-                    return
+                    if local_ready and self.active(slot) and self._main_pid(slot) == pid:
+                        return pid
             except OSError:
-                time.sleep(.2)
+                pass
+            time.sleep(.2)
+        if not local_ready:
+            raise LocalWireGuardUnavailable()
         raise ConnectionError("The managed Hiddify engine did not open its local health port")
 
     def stop(self, slot):
@@ -188,8 +263,9 @@ class ConnectionRuntime:
                         clean_owned(self.root, current)
                     return {"deleted": True}
                 return {"stopped": True, "delete": delete}
-            self.runtime.start(slot)
+            pid = self.runtime.start(slot)
             result = self.runtime.probe(snapshot["health_port"])
+            self.runtime.ensure_local_listener(slot, expected_pid=pid)
             return result if self.runtime.active(slot) else {"healthy": False, "engine_error": True}
 
     def _collect(self):
@@ -200,6 +276,8 @@ class ConnectionRuntime:
             self.next_probe[slot] = self.clock() + 10
             try:
                 result = future.result()
+            except LocalWireGuardUnavailable:
+                result = {"healthy": False, "engine_error": LOCAL_WIREGUARD_ERROR}
             except Exception:
                 result = {"healthy": False, "engine_error": True}
             if result.get("stale"):
@@ -222,7 +300,7 @@ class ConnectionRuntime:
                     self._save(record, state=state, healthy=False, public_ip=None, latency_ms=None)
                     continue
                 healthy = result.get("healthy") is True
-                record.update(healthy=healthy, health_checked=self.clock())
+                record.update(healthy=healthy, health_checked=self.clock(), engine_error=result.get("engine_error"))
                 state, message = connection_state(record, self.clock())
                 self._save(record, state=state, message=message, healthy=healthy,
                            health_checked=self.clock(), public_ip=result.get("public_ip") if healthy else None,

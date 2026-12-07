@@ -10,7 +10,7 @@ function connection(patch={}){
     native_verified:true,native_enabled:false,health_checked:false,policies:[],...patch};
 }
 function fixture(patch={}){
-  return {version:"0.1.0-alpha.6-dev.1",mode:"native-connections",activation_supported:true,network_api_available:true,
+  return {version:"0.1.0-alpha.6-dev.2",mode:"native-connections",activation_supported:true,network_api_available:true,
     subscriptions:[{alias:"demo",count:2},{alias:"backup",count:1}],connections:[],native_ui:{state:"current"},...patch};
 }
 function timers(){

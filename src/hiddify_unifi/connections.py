@@ -312,15 +312,17 @@ class ConnectionManager:
                 self._current(record)
             if restart:
                 self.runtime.stop(record["slot"])
-            self.runtime.start(record["slot"])
+            pid = self.runtime.start(record["slot"])
             result = self.runtime.probe(record["health_port"])
+            self.runtime.ensure_local_listener(record["slot"], expected_pid=pid)
             if result.get("healthy") is not True or not self.runtime.active(record["slot"]):
                 raise ConnectionError("The selected server did not pass the remote HTTPS connectivity check")
             return result
 
     def _health(self, record, result):
         record.update(public_ip=result.get("public_ip"), latency_ms=result.get("latency_ms"),
-                      health_checked=self.clock(), healthy=result.get("healthy") is True)
+                      health_checked=self.clock(), healthy=result.get("healthy") is True,
+                      engine_error=None)
 
     def _finish(self, record, profile):
         if record.get("cancel_requested"):

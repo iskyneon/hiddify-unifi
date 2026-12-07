@@ -100,6 +100,7 @@ class FakeRuntime:
         self.healthy = True
         self.exit_after_probe = False
         self.probe_hook = None
+        self.local_available = True
 
     def active(self, slot):
         return slot in self.running
@@ -110,6 +111,15 @@ class FakeRuntime:
         if config["selected"] == self.fail_endpoint:
             raise managed.ConnectionError("Core failed to start")
         self.running.add(slot)
+        return slot
+
+    def ensure_local_listener(self, slot, *, expected_pid=None):
+        from hiddify_unifi.connection_runtime import LocalWireGuardUnavailable
+        self.calls.append(("local-ready", slot, expected_pid))
+        if (not self.active(slot) or not self.local_available
+                or expected_pid is not None and expected_pid != slot):
+            raise LocalWireGuardUnavailable()
+        return slot
 
     def stop(self, slot):
         self.calls.append(("stop", slot))
@@ -164,6 +174,16 @@ class ManagedConnectionsTests(unittest.TestCase):
         self.assertFalse(self.api.items[0]["enabled"])
         self.assertFalse(self.runtime.running)
         self.assertIn(("probe", 53101), self.runtime.calls)
+
+    def test_listener_lost_during_successful_health_prevents_native_creation(self):
+        self.runtime.probe_hook = lambda: setattr(self.runtime, "local_available", False)
+        with self.assertRaisesRegex(managed.ConnectionError, "preparation failed"):
+            self.create()
+        self.assertIn(("probe", 53101), self.runtime.calls)
+        self.assertIn(("local-ready", 1, 1), self.runtime.calls)
+        self.assertFalse(self.api.calls)
+        self.assertFalse(self.runtime.running)
+        self.assertFalse((self.root / "managed/1").exists())
 
     def test_legacy_and_native_ports_are_reserved_without_adoption(self):
         (self.root / "connections/1").mkdir(parents=True)

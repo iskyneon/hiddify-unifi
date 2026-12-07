@@ -6,7 +6,8 @@ import tempfile
 import unittest
 
 from hiddify_unifi.endpoint import (
-    EndpointError, OWNER, new_identity, prepare, render, validate_identity,
+    EndpointError, OWNER, migrate_managed_config, new_identity, prepare, render,
+    validate_identity,
 )
 from hiddify_unifi.subscriptions import SubscriptionStore, endpoints_from_config
 
@@ -40,6 +41,28 @@ def selected_id(parsed):
     return endpoints_from_config(parsed)[0]["id"]
 
 
+def legacy_config():
+    """The released alpha.6-dev.1 shape, independent of today's renderer."""
+    selected = source()["outbounds"][1]
+    selected.update(tag="selected-proxy", server="private-proxy.example.org")
+    return {
+        "log": {"level": "warn", "timestamp": True},
+        "endpoints": [{
+            "type": "wireguard", "tag": "native-wireguard", "system": False,
+            "address": ["10.254.244.5/32"], "mtu": 1280,
+            "private_key": key(3), "listen_port": 53001, "bind_interface": "lo",
+            "peers": [{"public_key": key(2), "allowed_ips": ["0.0.0.0/0"]}],
+        }],
+        "inbounds": [{"type": "mixed", "tag": "local-health",
+                      "listen": "127.0.0.1", "listen_port": 53101}],
+        "outbounds": [selected],
+        "route": {"rules": [
+            {"ip_version": 6, "action": "reject"},
+            {"ip_cidr": ["10.254.244.5/32", "127.0.0.0/8"], "action": "reject"},
+        ], "final": "selected-proxy"},
+    }
+
+
 class EndpointTests(unittest.TestCase):
     def test_only_selected_proxy_and_owned_listeners_survive(self):
         parsed = source()
@@ -50,7 +73,15 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(len(actual["outbounds"]), 1)
         self.assertEqual(actual["outbounds"][0]["type"], "vless")
         self.assertEqual(actual["route"]["final"], actual["outbounds"][0]["tag"])
-        self.assertNotIn("dns", actual)
+        self.assertEqual(actual["route"]["default_interface"], "lo")
+        self.assertEqual(actual["route"]["default_domain_resolver"], {"server": "system-dns"})
+        self.assertEqual(actual["outbounds"][0]["inet4_bind_address"], "0.0.0.0")
+        self.assertEqual(actual["outbounds"][0]["inet6_bind_address"], "::")
+        self.assertEqual(actual["dns"], {
+            "servers": [{"type": "local", "tag": "system-dns",
+                         "inet4_bind_address": "0.0.0.0", "inet6_bind_address": "::"}],
+            "final": "system-dns",
+        })
         self.assertNotIn("experimental", actual)
         self.assertEqual(actual["inbounds"], [{"type": "mixed", "tag": "local-health",
                           "listen": "127.0.0.1", "listen_port": 53101}])
@@ -122,7 +153,8 @@ class EndpointTests(unittest.TestCase):
 
     def test_unsafe_chained_or_unregistered_server_is_rejected(self):
         for modification in ({"detour": "bypass"}, {"bind_interface": "eth0"},
-                             {"tls": {"nested": {"detour": "bypass"}}}):
+                             {"tls": {"nested": {"detour": "bypass"}}},
+                             {"network_strategy": "fallback"}, {"network_type": ["wifi"]}):
             parsed = source()
             parsed["outbounds"][1].update(modification)
             with self.assertRaises(EndpointError):
@@ -157,6 +189,62 @@ class EndpointTests(unittest.TestCase):
             with self.assertRaises(EndpointError):
                 prepare(root, 1, "saved", "0" * 16, identity(), parser=parser)
             self.assertEqual(len(calls), 1)
+
+    def test_migration_preserves_proxy_and_identity_and_is_idempotent(self):
+        legacy = legacy_config()
+        original = copy.deepcopy(legacy)
+        owned = identity()
+        before_identity = copy.deepcopy(owned)
+        payload = json.dumps(legacy).encode()
+        upgraded = migrate_managed_config(payload, 1, owned)
+        actual = json.loads(upgraded)
+        selected = dict(actual["outbounds"][0])
+        self.assertEqual(selected.pop("inet4_bind_address"), "0.0.0.0")
+        self.assertEqual(selected.pop("inet6_bind_address"), "::")
+        self.assertEqual(selected, original["outbounds"][0])
+        self.assertEqual(actual["endpoints"], original["endpoints"])
+        self.assertEqual(actual["inbounds"], original["inbounds"])
+        self.assertEqual(actual["route"]["rules"], original["route"]["rules"])
+        self.assertEqual(owned, before_identity)
+        self.assertEqual(legacy, original)
+        self.assertEqual(migrate_managed_config(upgraded, 1, owned), upgraded)
+        parsed = {"outbounds": [original["outbounds"][0]]}
+        self.assertEqual(upgraded, render(parsed, selected_id(parsed), 1, owned)["config"])
+
+    def test_migration_refuses_changed_owned_boundary_and_partial_changes(self):
+        original = legacy_config()
+        modifications = [
+            lambda value: value.update(experimental={"clash_api": {}}),
+            lambda value: value["endpoints"][0].update(bind_interface="eth0"),
+            lambda value: value["endpoints"][0].update(system=0),
+            lambda value: value["endpoints"][0].update(private_key=key(9)),
+            lambda value: value["endpoints"][0]["peers"][0].update(public_key=key(9)),
+            lambda value: value["inbounds"][0].update(listen="0.0.0.0"),
+            lambda value: value["route"].update(rules=[]),
+            lambda value: value["route"].update(final="direct"),
+            lambda value: value["route"].update(default_interface="lo"),
+            lambda value: value["outbounds"].append({"type": "direct", "tag": "direct"}),
+            lambda value: value["outbounds"][0].update(tag="foreign"),
+            lambda value: value["outbounds"][0].update(inet4_bind_address="192.0.2.1"),
+            lambda value: value["outbounds"][0].update(inet4_bind_address="0.0.0.0"),
+            lambda value: value.update(dns={"servers": [{"type": "local"}]}),
+        ]
+        for index, modify in enumerate(modifications):
+            changed = copy.deepcopy(original)
+            modify(changed)
+            with self.subTest(change=index), self.assertRaises(EndpointError) as error:
+                migrate_managed_config(json.dumps(changed).encode(), 1, identity())
+            self.assertNotIn("private-proxy.example.org", str(error.exception))
+            self.assertNotIn(key(3), str(error.exception))
+        with self.assertRaises(EndpointError):
+            migrate_managed_config(json.dumps(original).encode(), 2, identity(2))
+
+    def test_migration_rejects_duplicate_keys_and_invalid_json(self):
+        duplicate = json.dumps(legacy_config())[:-1] + ', "log": {"level": "warn"}}'
+        for payload in (b"", b"not JSON", b"[]", b"{\"x\": NaN}",
+                        duplicate.encode(), b"\xff", b" " * (2 * 1024 * 1024 + 1)):
+            with self.subTest(length=len(payload)), self.assertRaises(EndpointError):
+                migrate_managed_config(payload, 1, identity())
 
 
 if __name__ == "__main__":

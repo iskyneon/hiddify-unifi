@@ -10,13 +10,16 @@ from __future__ import annotations
 import base64
 import binascii
 import copy
+import json
 from pathlib import Path
 import re
 from typing import Callable
 
 from .bridge import BridgeError, configs, generate_keypair
-from .engine import EngineConfigError, TUN_MTU, config_bytes, render_core_config, slot_spec
-from .subscriptions import SubscriptionError, SubscriptionStore, parse_config_with_core
+from .engine import (EngineConfigError, MAX_CONFIG_BYTES, TUN_MTU, config_bytes,
+                     render_core_config, slot_spec)
+from .subscriptions import (SubscriptionError, SubscriptionStore,
+                            endpoints_from_config, parse_config_with_core)
 
 OWNER = "iskyneon/hiddify-unifi-managed"
 IDENTITY_FIELDS = frozenset({
@@ -26,6 +29,8 @@ IDENTITY_FIELDS = frozenset({
 WG_TAG = "native-wireguard"
 HEALTH_TAG = "local-health"
 PROXY_TAG = "selected-proxy"
+DNS_TAG = "system-dns"
+KERNEL_BIND_ADDRESSES = {"inet4_bind_address": "0.0.0.0", "inet6_bind_address": "::"}
 
 
 class EndpointError(ValueError):
@@ -102,6 +107,9 @@ def render(parsed: object, endpoint_id: str, slot: int, identity: dict) -> dict:
         native = native.replace(f"MTU = {TUN_MTU}\n", f"DNS = 1.1.1.1\nMTU = {TUN_MTU}\n")
     except (EngineConfigError, BridgeError) as exc:
         raise EndpointError(str(exc)) from exc
+    if selected.get("network_strategy") is not None or selected.get("network_type"):
+        raise EndpointError("Managed connections do not support per-proxy network selection")
+    selected.update(KERNEL_BIND_ADDRESSES)
     transport = selected.get("transport")
     transport_name = transport.get("type", "tcp") if isinstance(transport, dict) else "tcp"
     if not isinstance(transport_name, str) or not re.fullmatch(r"[a-zA-Z0-9]{1,24}", transport_name):
@@ -120,7 +128,11 @@ def render(parsed: object, endpoint_id: str, slot: int, identity: dict) -> dict:
         "inbounds": [{"type": "mixed", "tag": HEALTH_TAG,
                       "listen": "127.0.0.1", "listen_port": health_port}],
         "outbounds": [selected],
+        "dns": {"servers": [{"type": "local", "tag": DNS_TAG,
+                              **KERNEL_BIND_ADDRESSES}], "final": DNS_TAG},
         "route": {
+            "default_interface": "lo",
+            "default_domain_resolver": {"server": DNS_TAG},
             "rules": [
                 {"ip_version": 6, "action": "reject"},
                 {"ip_cidr": [spec["bridge_ip"] + "/32", "127.0.0.0/8"],
@@ -132,6 +144,11 @@ def render(parsed: object, endpoint_id: str, slot: int, identity: dict) -> dict:
     # In the pinned Core, an endpoint's own address is rewritten to loopback
     # before ordinary routing. Reject both forms and never register a host TUN
     # HostPort, which would give JudgeHostFlow a separate host forwarding path.
+    # Its Linux network monitor only considers a main-table default route and
+    # otherwise pauses WireGuard, even when policy routing provides working WAN
+    # access. Use loopback availability for this local listener. Explicit
+    # wildcard binds override that global interface default for BOTH the proxy
+    # and system DNS, preserving ordinary kernel routing for their sockets.
     try:
         payload = config_bytes(config)
     except EngineConfigError as exc:
@@ -143,6 +160,65 @@ def render(parsed: object, endpoint_id: str, slot: int, identity: dict) -> dict:
     }
     return {"config": payload, "identity": identity, "native_config": native,
             "metadata": metadata, "health_port": health_port}
+
+
+def migrate_managed_config(payload: bytes, slot: int, identity: dict) -> bytes:
+    """Upgrade only an exact old or current generated configuration, in memory.
+
+    The caller must verify its managed ownership and recorded content hash
+    before saving this result. Rebuilding the complete boundary with the saved
+    identity rejects changed listeners, peers, routes, or added config sections.
+    The selected proxy is retained, including its hostname and credentials;
+    only our exact wildcard bind fields may be removed before re-rendering.
+    """
+    _slot(slot)
+    identity = validate_identity(identity, slot)
+    message = "Existing managed configuration is not recognized; refusing migration"
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError()
+            result[key] = value
+        return result
+
+    def invalid_constant(_):
+        raise ValueError()
+
+    try:
+        if not isinstance(payload, bytes) or not payload or len(payload) > MAX_CONFIG_BYTES:
+            raise ValueError()
+        actual = json.loads(payload.decode("utf-8"), object_pairs_hook=unique_object,
+                            parse_constant=invalid_constant)
+        if (not isinstance(actual, dict) or not isinstance(actual.get("outbounds"), list)
+                or len(actual["outbounds"]) != 1
+                or not isinstance(actual["outbounds"][0], dict)
+                or actual["outbounds"][0].get("tag") != PROXY_TAG):
+            raise ValueError()
+        selected = copy.deepcopy(actual["outbounds"][0])
+        for field, value in KERNEL_BIND_ADDRESSES.items():
+            if field in selected:
+                if selected[field] != value:
+                    raise ValueError()
+                del selected[field]
+        parsed = {"outbounds": [selected]}
+        endpoint_id = endpoints_from_config(parsed)[0]["id"]
+        current_payload = render(parsed, endpoint_id, slot, identity)["config"]
+        legacy = json.loads(current_payload)
+        del legacy["dns"]
+        del legacy["route"]["default_interface"]
+        del legacy["route"]["default_domain_resolver"]
+        for field in KERNEL_BIND_ADDRESSES:
+            del legacy["outbounds"][0][field]
+        # Canonical JSON comparison also distinguishes true from 1 and false
+        # from 0; ordinary Python container equality would accept those changes.
+        if config_bytes(actual) not in (current_payload, config_bytes(legacy)):
+            raise ValueError()
+        return current_payload
+    except (UnicodeError, ValueError, TypeError, IndexError, RecursionError, SubscriptionError,
+            EngineConfigError) as exc:
+        raise EndpointError(message) from exc
 
 
 def prepare(root: str | Path, slot: int, alias: str, endpoint_id: str,

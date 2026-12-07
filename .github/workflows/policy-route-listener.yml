@@ -1,11 +1,6 @@
 name: Reproduce local WireGuard listener with policy-only routing
 
 on:
-  push:
-    branches: [managed-native-connections]
-    paths:
-      - ".github/workflows/policy-route-listener.yml"
-      - "scripts/test_policy_route_listener.py"
   workflow_dispatch:
 
 permissions:

@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -24,6 +25,7 @@ import threading
 import time
 
 from hiddify_unifi.endpoint import EndpointError, new_identity, prepare, render
+from hiddify_unifi.connection_runtime import process_owns_udp_port
 from hiddify_unifi.engine import render_core_config
 from hiddify_unifi.live_test import subscription_from_environment, transport_description
 from hiddify_unifi.subscriptions import SubscriptionStore, endpoints_from_config, parse_config_with_core
@@ -64,6 +66,34 @@ def pass_check(message: str) -> None:
     print("PASS: " + message, flush=True)
 
 
+def server_is_hostname(config: dict) -> bool:
+    server = config["outbounds"][0].get("server")
+    if not isinstance(server, str) or not server:
+        return False
+    try:
+        ipaddress.ip_address(server.strip("[]"))
+        return False
+    except ValueError:
+        return ":" not in server and any(char.isalpha() for char in server)
+
+
+def policy_route_fixture() -> bool:
+    if os.environ.get("HIDDIFY_POLICY_ROUTING") != "1":
+        return False
+    main = json.loads(run(["ip", "-4", "-j", "route", "show", "table", "main", "default"]).stdout)
+    custom = json.loads(run(["ip", "-4", "-j", "route", "show", "table", "100", "default"]).stdout)
+    rules = json.loads(run(["ip", "-4", "-j", "rule", "show"]).stdout)
+    resolved = json.loads(run(["ip", "-4", "-j", "route", "get", "1.1.1.1"]).stdout)
+    nameservers = [line.split()[1] for line in Path("/etc/resolv.conf").read_text().splitlines()
+                   if line.split() and line.split()[0] == "nameserver"]
+    if (main or not any(route.get("dst") == "default" and route.get("dev") == "wan0" for route in custom)
+            or not any(rule.get("priority") == 40000 and str(rule.get("table")) == "100" for rule in rules)
+            or not resolved or resolved[0].get("dev") != "wan0" or nameservers != ["1.1.1.1"]):
+        raise ProofError("The required policy-only WAN and nonloopback DNS fixture is unavailable")
+    pass_check("Core namespace has no main default; rule 40000/table 100 supplies WAN and nonloopback DNS")
+    return True
+
+
 class Proof:
     def __init__(self, directory: Path, core: Path):
         self.directory, self.core = directory, core
@@ -72,7 +102,9 @@ class Proof:
         self.namespaces: list[str] = []
         self.host_links: list[str] = []
         self.startup_state = "not-started"
-        self.prefix = "hg" + os.urandom(3).hex()
+        self.prefix = os.environ.get("HIDDIFY_PROOF_PREFIX") or "hg" + os.urandom(3).hex()
+        if not re.fullmatch(r"hg[a-z0-9]{6,9}", self.prefix):
+            raise ProofError("The disposable namespace ownership prefix is invalid")
         self.defaults = run(["ip", "-4", "route", "show", "default"]).stdout
 
     def namespace(self, suffix: str) -> str:
@@ -129,11 +161,15 @@ class Proof:
                             for line in status.splitlines() if line.startswith(("CapBnd:", "CapEff:"))}
                     if caps != {"CapBnd": 1 << 13, "CapEff": 1 << 13}:
                         raise ProofError("Core did not run with only CAP_NET_RAW")
-                    self.startup_state = "listener-ready"
-                    return True
+                    if process_owns_udp_port(self.proc.pid, result["metadata"]["bridge_port"]):
+                        self.startup_state = "listeners-ready"
+                        return True
+                    self.startup_state = "wireguard-listener-unavailable"
             except OSError:
-                time.sleep(.1)
-        self.startup_state = "listener-timeout"
+                pass
+            time.sleep(.1)
+        if self.startup_state != "wireguard-listener-unavailable":
+            self.startup_state = "listener-timeout"
         return False
 
     def https(self, *, namespace: str | None = None, proxy: int | None = None,
@@ -311,10 +347,12 @@ def public_startup_fixture(directory: Path, core: Path) -> None:
     pass_check("synthetic production endpoint started before accessing private subscription")
 
 
-def production_health(port: int, identity: dict, native: str):
+def production_health(port: int, identity: dict, native: str, core_pid: int):
     """Use exactly the manager's HTTPS result parser and native WG observer."""
     from hiddify_unifi.connection_runtime import SystemRuntime, handshake_for, read_native_handshakes
     runtime = SystemRuntime()
+    if not process_owns_udp_port(core_pid, 53000 + identity["slot"]):
+        raise ProofError("The production socket observer did not verify Core's actual WG listener")
     result = runtime.probe(port)
     if (result.get("healthy") is not True
             or not ipaddress.ip_address(result.get("public_ip", "")).is_global
@@ -331,7 +369,7 @@ def production_health(port: int, identity: dict, native: str):
     status = handshake_for(identity, observed, time.time())
     if status.get("native_handshake_state") != "fresh":
         raise ProofError("Production native handshake observer did not verify the actual kernel peer")
-    pass_check("production HTTPS health returned a public IP/latency and native observer verified fresh WireGuard handshake")
+    pass_check("production observers verified Core-owned UDP, remote HTTPS public IP/latency and fresh native handshake")
     return runtime
 
 
@@ -340,6 +378,10 @@ def main() -> int:
             or os.environ.get("HIDDIFY_DISPOSABLE_CI") != "1"
             or platform.machine() not in {"aarch64", "arm64"}):
         raise ProofError("This proof requires the disposable GitHub ARM64 runner")
+    def interrupted(*_):
+        raise ProofError("The disposable proof was interrupted")
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGINT, interrupted)
     os.umask(0o077)
     workspace = Path(os.environ["GITHUB_WORKSPACE"])
     core = workspace / "src" / "bin" / "hiddify-core"
@@ -349,6 +391,7 @@ def main() -> int:
     wanted = os.environ.get("HIDDIFY_TRANSPORT")
     if wanted not in {"ws", "xhttp"}:
         raise ProofError("A WS or XHTTP transport matrix entry is required")
+    policy_only = policy_route_fixture()
     target_ip = socket.getaddrinfo(HTTPS_HOST, 443, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
     # RUNNER_TEMP is runner-owned and may be 0700. After dropping DAC_OVERRIDE,
     # uid 0 cannot traverse that foreign private parent. /tmp plus a root-owned
@@ -371,16 +414,21 @@ def main() -> int:
             try:
                 config = render_core_config(parsed, endpoint["id"], 1)
                 if endpoint["protocol"] == "vless" and transport_description(config).split("+")[0] == wanted:
+                    if policy_only and not server_is_hostname(config):
+                        continue
                     candidates.append(endpoint["id"])
             except ValueError:
                 continue
         if not candidates:
-            raise ProofError("The private subscription has no matching supported transport")
+            raise ProofError("The private subscription has no matching transport with a DNS-hostname server" if policy_only
+                             else "The private subscription has no matching supported transport")
         proof = Proof(directory, core)
         try:
             selected = None
             for candidate in candidates[:4]:
                 result = prepare(directory, 1, "private-ci", candidate)
+                if policy_only and not server_is_hostname(json.loads(result["config"])):
+                    raise ProofError("The production-rendered upstream lost its hostname")
                 if proof.start(result) and proof.https(proxy=result["health_port"]):
                     selected = result
                     break
@@ -388,6 +436,8 @@ def main() -> int:
             if selected is None:
                 raise ProofError("No production-rendered endpoint passed startup and proxy HTTPS health")
             pass_check("exact bundled Core started production config with only CAP_NET_RAW; proxy HTTPS 204")
+            if policy_only:
+                pass_check("private upstream is a DNS hostname; production Core resolved it through policy-only WAN")
             proof.reject_nonloopback(selected["native_config"])
             native, lan, interface = proof.native_and_lan(selected["native_config"])
             for label, namespace in (("native client IPv4 source", native), ("forwarded LAN IPv4 source without NAT", lan)):
@@ -395,7 +445,11 @@ def main() -> int:
                     raise ProofError("HTTPS 204 failed through " + label)
                 if not proof.dns(namespace):
                     raise ProofError("UDP DNS failed through " + label)
+                if policy_only and not proof.https(namespace=namespace):
+                    raise ProofError("Hostname HTTPS with normal DNS resolution failed through " + label)
                 pass_check(label + " carried real HTTPS 204 and UDP DNS over userspace WG and VLESS")
+                if policy_only:
+                    pass_check(label + " resolved the HTTPS hostname normally through the VPN")
             handshake = ns(native, "wg", "show", interface, "latest-handshakes").stdout.splitlines()
             if len(handshake) != 1 or int(handshake[0].split()[-1]) <= 0:
                 raise ProofError("Native loopback peer did not complete a WireGuard handshake")
@@ -403,7 +457,7 @@ def main() -> int:
             if len(counters) != 1 or any(int(v) <= 0 for v in counters[0].split()[-2:]):
                 raise ProofError("WireGuard transfer counters did not record bidirectional data")
             pass_check("loopback peer completed authenticated WireGuard handshake and bidirectional transfer")
-            runtime = production_health(selected["health_port"], selected["identity"], native)
+            runtime = production_health(selected["health_port"], selected["identity"], native, proof.proc.pid)
             proof.no_local_service_exposure(native)
             proof.stop()
             stopped_health = runtime.probe(selected["health_port"])
@@ -419,6 +473,8 @@ def main() -> int:
                     raise ProofError("Traffic escaped after Core stopped")
             if not proof.https(target_ip=target_ip):
                 raise ProofError("Host WAN control failed after Core stopped")
+            if policy_only and not proof.https():
+                raise ProofError("Policy-only WAN hostname resolution failed after Core stopped")
             pass_check("Core stop blocked native and forwarded LAN HTTPS/DNS while host WAN remained usable")
         finally:
             proof.close()

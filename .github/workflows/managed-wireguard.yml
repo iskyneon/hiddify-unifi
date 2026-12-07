@@ -6,6 +6,8 @@ on:
     paths:
       - ".github/workflows/managed-wireguard.yml"
       - "scripts/test_managed_wireguard.py"
+      - "scripts/test_policy_dataplane.sh"
+      - "scripts/test_policy_route_listener.py"
       - "src/hiddify_unifi/endpoint.py"
       - "src/hiddify_unifi/connection_runtime.py"
       - "src/hiddify_unifi/connections.py"
@@ -28,6 +30,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  listener:
+    name: Reproduce old listener failure and verify policy-routing correction
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install disposable namespace tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wireguard-tools iproute2 util-linux
+      - name: Exercise original and corrected configuration with the exact Core
+        env:
+          HIDDIFY_DISPOSABLE_CI: "1"
+        run: |
+          set -Eeuo pipefail
+          chmod +x src/bin/hiddify-core
+          sudo --preserve-env=HIDDIFY_DISPOSABLE_CI,GITHUB_ACTIONS,GITHUB_WORKSPACE \
+            env PYTHONPATH="$GITHUB_WORKSPACE/src" python3 scripts/test_policy_route_listener.py
+
   endpoint:
     name: Native WireGuard to VLESS ${{ matrix.transport }}
     runs-on: ubuntu-24.04-arm
@@ -42,7 +63,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends wireguard-tools dnsutils iproute2 curl util-linux
+          sudo apt-get install -y --no-install-recommends wireguard-tools dnsutils iproute2 curl util-linux iptables
       - name: Exercise unchanged production renderer and exact bundled Core
         env:
           HIDDIFY_SUBSCRIPTION_URL: ${{ secrets.HIDDIFY_SUBSCRIPTION_URL }}
@@ -56,11 +77,11 @@ jobs:
           fi
           chmod +x src/bin/hiddify-core
           sudo --preserve-env=HIDDIFY_SUBSCRIPTION_URL,HIDDIFY_TRANSPORT,HIDDIFY_DISPOSABLE_CI,GITHUB_ACTIONS,GITHUB_WORKSPACE,RUNNER_TEMP \
-            env PYTHONPATH="$GITHUB_WORKSPACE/src" python3 scripts/test_managed_wireguard.py
+            env PYTHONPATH="$GITHUB_WORKSPACE/src" bash scripts/test_policy_dataplane.sh
 
   package:
     name: Build reviewable development installer after real packet proof
-    needs: endpoint
+    needs: [endpoint, listener]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
@@ -74,9 +95,9 @@ jobs:
           for script in deploy/*.sh; do bash -n "$script"; done
           python3 src/build.py
           cd dist
-          sha256sum -c hiddify-unifi-v0.1.0-alpha.6-dev.1.sha256
+          sha256sum -c hiddify-unifi-v0.1.0-alpha.6-dev.2.sha256
           cd ..
-          sh dist/hiddify-unifi-v0.1.0-alpha.6-dev.1.run --extract "$RUNNER_TEMP/managed-product"
+          sh dist/hiddify-unifi-v0.1.0-alpha.6-dev.2.run --extract "$RUNNER_TEMP/managed-product"
           test -x "$RUNNER_TEMP/managed-product/package/src/bin/hiddify-core"
           test -f "$RUNNER_TEMP/managed-product/package/deploy/hiddify-unifi-connections.service"
           test -f "$RUNNER_TEMP/managed-product/package/src/hiddify_unifi/connections.py"
@@ -85,7 +106,7 @@ jobs:
         with:
           name: hiddify-unifi-managed-development-${{ github.sha }}
           path: |
-            dist/hiddify-unifi-v0.1.0-alpha.6-dev.1.run
-            dist/hiddify-unifi-v0.1.0-alpha.6-dev.1.sha256
+            dist/hiddify-unifi-v0.1.0-alpha.6-dev.2.run
+            dist/hiddify-unifi-v0.1.0-alpha.6-dev.2.sha256
           if-no-files-found: error
           retention-days: 14

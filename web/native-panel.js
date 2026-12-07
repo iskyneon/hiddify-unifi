@@ -3,7 +3,7 @@ i.d(t,{A:()=>Panel});
 // Rendered inside the active UniFi Network native interface.
 const React=i(602086),h=React.createElement,Button=i(997872).A,Input=i(206725).A;
 const API="/proxy/network/hiddify-native/api/";
-const UI_VERSION="0.1.0-alpha.6-dev.1";
+const UI_VERSION="0.1.0-alpha.6-dev.2";
 const STATES={disabled:"Stopped",stopped:"Stopped",connecting:"Connecting…",online:"Online",offline:"Offline",error:"Error",unavailable:"Unavailable",unbound:"Profile missing",creating:"Creating…",deleting:"Deleting…",conflict:"Needs attention"};
 const message=error=>String(error?.message||"Unable to complete the operation.").replace(/https?:\/\/[^\s<>]+/gi,"[address hidden]");
 const identified=row=>typeof row?.connection_id==="string"&&/^[a-f0-9]{32}$/.test(row.connection_id);

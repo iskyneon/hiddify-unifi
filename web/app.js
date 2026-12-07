@@ -1,7 +1,7 @@
 "use strict";
 // Managed native VPN connections. Remote values are rendered only as text.
 (() => {
-  const API="/proxy/network/hiddify-native/api/",UI_VERSION="0.1.0-alpha.6-dev.1";
+  const API="/proxy/network/hiddify-native/api/",UI_VERSION="0.1.0-alpha.6-dev.2";
   const STATES={disabled:"Stopped",stopped:"Stopped",connecting:"Connecting…",online:"Online",offline:"Offline",error:"Error",unavailable:"Unavailable",unbound:"Profile missing",creating:"Creating…",deleting:"Deleting…",conflict:"Needs attention"};
   const $=id=>document.getElementById(id);
   let snapshot=null,csrf="",fresh=false,busy="",form=null,deletion=null,endpoints=[],endpointsAlias="",endpointBusy=false;

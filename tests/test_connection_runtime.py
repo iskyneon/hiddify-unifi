@@ -1,14 +1,19 @@
 """Reconciliation behavior with real lifecycle files and controlled async work."""
 from concurrent.futures import Future
 import json
+import os
 from pathlib import Path
+import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
 from hiddify_unifi import connections as managed
-from hiddify_unifi.connection_runtime import ConnectionRuntime, SystemRuntime, handshake_for, read_native_handshakes
+from hiddify_unifi.connection_runtime import (ConnectionRuntime, LocalWireGuardUnavailable,
+                                             SystemRuntime, handshake_for, process_owns_udp_port,
+                                             read_native_handshakes)
 from test_connections import A, B, FakeAPI, FakeRuntime, render
 
 
@@ -164,6 +169,36 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.state()["state"], "online")
         self.assertEqual(self.api.calls, [("create",)])
 
+    def test_missing_local_wireguard_reports_its_cause_and_recovers(self):
+        self.create()
+        start = self.engine.start
+        self.engine.start = MagicMock(side_effect=LocalWireGuardUnavailable())
+        probes = sum(call[0] == "probe" for call in self.engine.calls)
+        self.settle()
+        self.daemon.tick()  # Native observation must not replace the cause.
+        row = self.state()
+        self.assertEqual(row["state"], "offline")
+        self.assertEqual(row["message"], "Local WireGuard listener is unavailable")
+        self.assertIsNone(row["public_ip"])
+        self.assertEqual(sum(call[0] == "probe" for call in self.engine.calls), probes)
+        self.engine.start = start
+        self.now += 11
+        self.settle()
+        self.assertEqual(self.state()["state"], "online")
+        self.assertIsNone(managed.read_record(self.root, 1)["engine_error"])
+        self.assertEqual(self.api.calls, [("create",)])
+
+    def test_listener_lost_during_successful_probe_cannot_be_online(self):
+        self.create()
+        self.engine.probe_hook = lambda: setattr(self.engine, "local_available", False)
+        self.settle()
+        row = self.state()
+        self.assertEqual(row["state"], "offline")
+        self.assertEqual(row["message"], "Local WireGuard listener is unavailable")
+        self.assertIsNone(row["public_ip"])
+        self.assertIn(("local-ready", 1, 1), self.engine.calls)
+        self.assertEqual(self.api.calls, [("create",)])
+
     def test_reboot_reconciles_saved_identity_and_restarts_owned_engine(self):
         self.create()
         native_id = self.api.items[0]["_id"]
@@ -250,6 +285,11 @@ class RuntimeTests(unittest.TestCase):
 
 
 class SystemRuntimeTests(unittest.TestCase):
+    @staticmethod
+    def systemctl(command, **kwargs):
+        body = b"42\n" if command[1] == "show" else b""
+        return subprocess.CompletedProcess(command, 0, body, b"")
+
     def test_handshake_reader_uses_only_public_latest_handshakes_and_exact_peer(self):
         runner = MagicMock(return_value=subprocess.CompletedProcess([], 0, b"wgclt0\tpeer-a\t900\nwgclt1\tpeer-b\t999\n", b""))
         entries = read_native_handshakes(runner)
@@ -258,15 +298,90 @@ class SystemRuntimeTests(unittest.TestCase):
                          {"native_handshake": 900, "native_handshake_state": "fresh"})
         self.assertEqual(handshake_for({"bridge_public_key": "peer"}, entries, 1000)["native_handshake_state"], "pending")
     def test_start_waits_for_port_and_keeps_checking_owned_service(self):
-        runner = MagicMock(return_value=subprocess.CompletedProcess([], 0, b"", b""))
+        runner = MagicMock(side_effect=self.systemctl)
         ready = MagicMock()
         with patch("hiddify_unifi.connection_runtime.socket.create_connection",
                    side_effect=[ConnectionRefusedError(), ConnectionRefusedError(), ready]) as connect, patch(
-                       "hiddify_unifi.connection_runtime.time.sleep"):
+                       "hiddify_unifi.connection_runtime.time.sleep"), patch(
+                           "hiddify_unifi.connection_runtime.process_owns_udp_port", return_value=True) as owned:
             SystemRuntime(runner).start(1)
         self.assertEqual(connect.call_count, 3)
         self.assertEqual(connect.call_args.args[0], ("127.0.0.1", 53101))
         self.assertGreaterEqual(runner.call_count, 4)
+        owned.assert_called_with(42, 53001, Path("/proc"))
+
+    def test_ready_health_port_does_not_hide_missing_wireguard_socket(self):
+        runner = MagicMock(side_effect=self.systemctl)
+        with patch("hiddify_unifi.connection_runtime.socket.create_connection", return_value=MagicMock()), patch(
+                "hiddify_unifi.connection_runtime.process_owns_udp_port", return_value=False), patch(
+                "hiddify_unifi.connection_runtime.time.monotonic", side_effect=[0, 0, 1, 11]), patch(
+                "hiddify_unifi.connection_runtime.time.sleep"):
+            with self.assertRaisesRegex(LocalWireGuardUnavailable, "Local WireGuard listener is unavailable"):
+                SystemRuntime(runner).start(1)
+
+    def test_main_pid_change_restarts_readiness_check(self):
+        runtime = SystemRuntime(MagicMock(side_effect=self.systemctl))
+        with patch.object(runtime, "_main_pid", side_effect=[42, 43, 43, 43]), patch(
+                "hiddify_unifi.connection_runtime.socket.create_connection", return_value=MagicMock()) as connect, patch(
+                "hiddify_unifi.connection_runtime.process_owns_udp_port", return_value=True) as owned, patch(
+                "hiddify_unifi.connection_runtime.time.sleep"):
+            runtime.start(1)
+        self.assertEqual(connect.call_count, 2)
+        self.assertEqual([call.args[:2] for call in owned.call_args_list], [(42, 53001), (43, 53001)])
+
+    def test_post_probe_listener_check_rejects_missing_socket_and_changed_process(self):
+        runtime = SystemRuntime(MagicMock(side_effect=self.systemctl))
+        with patch("hiddify_unifi.connection_runtime.process_owns_udp_port", return_value=True):
+            self.assertEqual(runtime.ensure_local_listener(1, expected_pid=42), 42)
+            with self.assertRaises(LocalWireGuardUnavailable):
+                runtime.ensure_local_listener(1, expected_pid=41)
+            with patch.object(runtime, "_main_pid", side_effect=[42, 43]):
+                with self.assertRaises(LocalWireGuardUnavailable):
+                    runtime.ensure_local_listener(1, expected_pid=42)
+        with patch("hiddify_unifi.connection_runtime.process_owns_udp_port", return_value=False):
+            with self.assertRaises(LocalWireGuardUnavailable):
+                runtime.ensure_local_listener(1, expected_pid=42)
+
+    def test_udp6_table_requires_owned_inode_and_expected_port(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            process = root / "42"
+            (process / "fd").mkdir(parents=True)
+            (process / "net").mkdir()
+            (process / "fd/4").symlink_to("socket:[123]")
+            table = process / "net/udp6"
+            table.write_text("sl local_address rem_address st queues timers uid timeout inode\n"
+                             "0: 00000000000000000000000000000000:CF09 "
+                             "00000000000000000000000000000000:0000 07 0:0 00:0 0 0 0 456\n")
+            self.assertFalse(process_owns_udp_port(42, 53001, root))
+            table.write_text(table.read_text().replace("456", "123"))
+            self.assertTrue(process_owns_udp_port(42, 53001, root))
+            self.assertFalse(process_owns_udp_port(42, 53002, root))
+            self.assertFalse(process_owns_udp_port(43, 53001, root))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux proc socket tables")
+    def test_real_udp_socket_in_same_namespace_must_belong_to_main_pid(self):
+        # A child shares our network namespace; its socket appears in both
+        # /proc/PID/net/udp tables but only in the child's descriptor table.
+        program = ("import socket, sys\n"
+                   "sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+                   "sock.bind(('127.0.0.1', 0))\n"
+                   "print(sock.getsockname()[1], flush=True)\n"
+                   "sys.stdin.read()\n")
+        child = subprocess.Popen([sys.executable, "-c", program], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            value = child.stdout.readline()
+            self.assertTrue(value, "local UDP child did not start")
+            port = int(value)
+            self.assertTrue(process_owns_udp_port(child.pid, port))
+            self.assertFalse(process_owns_udp_port(os.getpid(), port))
+        finally:
+            child.communicate(timeout=5)
+
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as own:
+            own.bind(("127.0.0.1", 0))
+            self.assertTrue(process_owns_udp_port(os.getpid(), own.getsockname()[1]))
 
     def test_health_uses_explicit_socks_without_direct_no_proxy_exclusion(self):
         runner = MagicMock(return_value=subprocess.CompletedProcess([], 0, b"ip=1.1.1.1\nhiddify_time=0.025", b""))
