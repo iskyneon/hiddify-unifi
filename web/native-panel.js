@@ -120,7 +120,7 @@ function Panel(){
     h("div",{className:"hid-actions"},btn("Add subscription",()=>operation(async()=>{const result=await post("subscription/add",{alias:alias.trim(),url:url.trim()});setUrl("");setAlias("");setNotice(result.count+" endpoints imported.")}),true,!alias.trim()||!url.trim()))),
    h("section",{className:"hid-section"},h("h3",null,"Refresh saved subscription"),
     field("Subscription",h("select",{value:selected,onChange:e=>selectSubscription(e.target.value)},opts(subs,"Select a subscription"))),
-    h("div",{className:"hid-actions"},btn("Refresh endpoints",()=>operation(async()=>{await post("subscription/refresh",{alias:selected});await selectSubscription(selected);setNotice("Subscription refreshed.")}),false,!selected))));
+    h("div",{className:"hid-actions"},btn("Refresh endpoints",()=>operation(async()=>{await post("subscription/refresh",{alias:selected});await selectSubscription(selected);setNotice("Subscription refreshed.")}),false,!selected)))));
  return h("div",{"data-hid-panel":""},
   h("style",null,CSS),
   h("div",{className:"hid-head"},
