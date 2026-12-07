@@ -74,7 +74,7 @@ cleanup() {
       install -m 0600 "$TEMP/previous-marker" "$MARKER"
     fi
   fi
-  rm -f "$STATE/bin/hiddify-core.new.$$"
+  rm -f "$STATE/bin/hiddify-core.new.$" "$STATE/bin/.hiddify-unifi-core.json.new.$"
   rm -rf "$TEMP"
 }
 trap 'cleanup "$?"' EXIT

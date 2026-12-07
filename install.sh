@@ -16,6 +16,7 @@ Usage:
   bash install.sh                        Install functional test client + web UI
   bash install.sh --install-test         Functional Core + web UI, no gateway PBR
   bash install.sh --remove-test          Remove test client + UI, keep subscriptions
+  bash install.sh --upgrade-core         Replace only stopped Core with our source-built Release
   bash install.sh --install-readonly     Old read-only preview only
   bash install.sh --check                Run tests without installation
   bash install.sh --status               Inspect installed preview
@@ -29,12 +30,12 @@ if [[ "$#" -gt 1 ]]; then
     exit 2
 fi
 case "$MODE" in
-    --install-test|--remove-test|--install-readonly|--check|--status|--remove-readonly) ;;
+    --install-test|--remove-test|--upgrade-core|--install-readonly|--check|--status|--remove-readonly) ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
 esac
 if [[ "$MODE" == --install-readonly || "$MODE" == --remove-readonly ||
-      "$MODE" == --install-test || "$MODE" == --remove-test ]]; then
+      "$MODE" == --install-test || "$MODE" == --remove-test || "$MODE" == --upgrade-core ]]; then
     if [[ "$(id -u)" != 0 ]]; then
         echo "This operation must run as root on the UniFi gateway." >&2
         exit 1
@@ -72,6 +73,7 @@ tar -xzf "$WORK/repo.tar.gz" -C "$WORK/source" --strip-components=1
 for path in \
     deploy/preview.sh \
     deploy/test-client.sh \
+    deploy/upgrade-core.sh \
     deploy/hiddify-unifi-nginx.conf \
     deploy/hiddify-unifi-panel.service \
     src/hiddify_unifi/web_panel.py \
@@ -92,6 +94,8 @@ if [[ "$MODE" == --install-test ]]; then
     bash "$WORK/source/deploy/test-client.sh" --install
 elif [[ "$MODE" == --remove-test ]]; then
     bash "$WORK/source/deploy/test-client.sh" --remove
+elif [[ "$MODE" == --upgrade-core ]]; then
+    bash "$WORK/source/deploy/upgrade-core.sh"
 elif [[ "$MODE" == --status ]]; then
     bash "$WORK/source/deploy/test-client.sh" --status
 else

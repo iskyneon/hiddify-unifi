@@ -80,7 +80,21 @@ curl --socks5-hostname 127.0.0.1:53180 -sS -o /dev/null -w '%{http_code}\n' http
 
 Expected: `204`.
 
-## 5. Status / removal
+## 5. Upgrade an already installed experimental Core
+
+If Hiddify was installed before the GitHub source-built release became
+available, first click **Disconnect** in the panel. Then from root run:
+
+```bash
+bash /tmp/hiddify-install.sh --upgrade-core
+```
+
+This checks existing binary ownership, exact release SHA-256, internal checksum
+and source provenance, replaces only the stopped Core with atomic rollback on
+error and leaves the web panel, subscriptions, UniFi routing and AmneziaWG
+intact. The systemd service remains stopped afterward.
+
+## 6. Status / removal
 
 Inspect services and routes (no changes):
 

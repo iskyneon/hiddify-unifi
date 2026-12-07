@@ -13,6 +13,7 @@ class BinaryBuildPolicyTests(unittest.TestCase):
             "install.sh",
             "deploy/preview.sh",
             "deploy/test-client.sh",
+            "deploy/upgrade-core.sh",
         ):
             with self.subTest(script=relative):
                 contents = (ROOT / relative).read_text()

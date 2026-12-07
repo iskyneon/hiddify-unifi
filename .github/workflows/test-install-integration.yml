@@ -6,6 +6,7 @@ on:
     paths:
       - install.sh
       - deploy/test-client.sh
+      - deploy/upgrade-core.sh
       - deploy/preview.sh
       - deploy/hiddify-unifi-client.service
       - deploy/hiddify-unifi-panel.service
@@ -44,6 +45,9 @@ jobs:
           #!/bin/sh
           case "$1" in
             is-enabled) exit 1 ;;
+            is-active)
+              if [ "$3" = "hiddify-unifi-client.service" ]; then exit 3; fi
+              exit 0 ;;
             *) exit 0 ;;
           esac
           SH
@@ -68,6 +72,39 @@ jobs:
             /data/unifi-core/config/http/shared-runnable-network.conf
           sudo /data/hiddify-native/bin/hiddify-core version >/dev/null
           echo "PASS: actual official Core + web assets installed on ARM64 mock"
+      - name: Upgrade an owned stopped legacy Core without reinstalling UI
+        run: |
+          set -Eeuo pipefail
+          # Simulate the older, precompiled upstream binary on this disposable runner.
+          sudo sh -c 'printf "#!/bin/sh\necho legacy\n" > /data/hiddify-native/bin/hiddify-core'
+          sudo chmod 755 /data/hiddify-native/bin/hiddify-core
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json
+          binary = Path("/data/hiddify-native/bin/hiddify-core")
+          marker = Path("/data/hiddify-native/bin/.hiddify-unifi-core.json")
+          old = json.loads(marker.read_text())
+          old["sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
+          old.pop("distribution", None)
+          old.pop("release", None)
+          old.pop("source_sha", None)
+          marker.write_text(json.dumps(old) + "\n")
+          PY
+          sudo env PATH="$MOCK_PATH" bash install.sh --upgrade-core
+          sudo /data/hiddify-native/bin/hiddify-core version >/dev/null
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json
+          root = Path("/data/hiddify-native/bin")
+          info = json.loads((root / ".hiddify-unifi-core.json").read_text())
+          assert info["distribution"] == "iskyneon/hiddify-unifi"
+          assert info["release"] == "core-v6.0.0-arm64-b1"
+          assert info["sha256"] == hashlib.sha256((root / "hiddify-core").read_bytes()).hexdigest()
+          PY
+          sudo test -f /usr/share/hiddify-unifi-panel/index.html
+          sudo grep -q '^# AWG-NATIVE-BEGIN' \
+            /data/unifi-core/config/http/shared-runnable-network.conf
+          echo "PASS: legacy-to-owned source-built Core upgraded; existing UI and AWG preserved"
       - name: Test one-command removal and exact AWG nginx preservation
         run: |
           set -Eeuo pipefail

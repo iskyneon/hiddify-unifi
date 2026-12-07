@@ -60,6 +60,14 @@ curl --socks5-hostname 127.0.0.1:53180 -sS -o /dev/null -w '%{http_code}\n' http
 
 Expected result: `204`.
 
+If an older experimental client is **already installed**, disconnect from
+the web UI first and update just the Core binary to our own source-built
+Release (no reinstall, subscriptions and AmneziaWG preserved):
+
+```bash
+bash /tmp/hiddify-install.sh --upgrade-core
+```
+
 Check status:
 
 ```bash
