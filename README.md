@@ -12,9 +12,10 @@
 **Status: pre-alpha — not a production installer.**
 The official ARM64 Core and real WS/XHTTP/HTTP forwarding have passed live CI.
 The gateway control plane includes a **disabled-only** native UniFi VPN Client
-and PBR provisioning module with guarded rollback, but it is not exposed as a
-live CLI command or connected to an authenticated UniFi panel. No gateway
-configuration is changed by installing or running the development tests.
+and PBR provisioning module with guarded rollback. A new read-only companion
+panel exposes a sanitized overview and a PBR **preview** via the authenticated
+UniFi nginx proxy. No web endpoint can activate or delete VPN/PBR objects.
+No gateway configuration has been changed by this project.
 
 ## Planned features
 
@@ -48,10 +49,13 @@ Actual protocol and hardware support must be verified; this is a roadmap.
 | Native UniFi profile cryptographic identity check | Implemented read-only; hardware pending |
 | Native VPN Client + PBR create (disabled only) | **Implemented in control module; 100% mocked UniFi API tests** |
 | Scoped conflict check and rollback journal | **Implemented and tested; hardware pending** |
-| Live gateway provision/activate / authenticated panel | Not yet exposed |
-| Production gateway egress service and PBR activation | Not implemented |
-| UniFi Network settings panel | Not implemented |
-| Installer / release | Not implemented |
+| Read-only authenticated UniFi companion panel | **Implemented, Linux CI-tested; UDM Pro hardware pending** |
+| LAN-specific VPN/PBR preview endpoint | **Implemented without mutation** |
+| AWG-safe nginx route composition and rollback | **Implemented and tested; on-device pending** |
+| Read-only preview installer and removal | **Opt-in script; not run on a gateway** |
+| Native Settings → VPN menu entry | Not installed; requires AWG-compatible compositor |
+| Production gateway egress and PBR activation | Not implemented |
+| Production installer / release | Not implemented |
 
 ## Native UniFi integration (experimental)
 
@@ -66,6 +70,24 @@ The [native UniFi pilot](docs/native-unifi-pilot.md) adds:
 All writes are exercised only with a simulated API in CI. The module is **not**
 called from the command line and must only be integrated with a locally
 authenticated administrator panel after on-device compatibility checks.
+
+## Read-only UniFi companion panel
+
+A new [read-only web panel](docs/ui-preview.md) is available in source under
+[web/](web/). It contains Overview, Subscriptions, Connections and
+UniFi Integration previews. It uses a dedicated authenticated nginx route and
+a restricted Unix socket and does not change native VPN profiles, PBR or
+AmneziaWG. A safe, disabled-only PBR preview is available; **no activation or
+deletion endpoint exists**.
+
+Read-only local preflight, without installation:
+
+    bash deploy/preview.sh --check
+
+An optional lab-only installation is documented in [UI preview guide](docs/ui-preview.md).
+It does **not** register a new Settings > VPN menu item: doing so safely
+requires composing with Amnezia UniFi's existing managed JS patch. The
+read-only route and service have not been tested on physical UDM Pro hardware.
 
 ## Private live subscription tests
 
