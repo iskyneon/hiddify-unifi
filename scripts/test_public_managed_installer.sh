@@ -66,11 +66,14 @@ case "$action" in
       fi
     done
     exit 0 ;;
-  start)
+  start|restart)
     for service in "$@"; do
       if [ "$service" = hiddify-unifi-client.service ]; then
         touch "${0%/*}/legacy-client-active"
       fi
+      case "$service" in
+        hiddify-unifi-connection@*.service) touch "${0%/*}/unexpected-managed-start" ;;
+      esac
     done
     exit 0 ;;
   *) exit 0 ;;
@@ -89,7 +92,7 @@ chmod 755 "$PROOF_DIR/fake-bin/"*
 verify_installed() {
   sudo python3 scripts/create_unifi_ui_fixture.py installed --root / \
     --snapshot "$SNAPSHOT" --version "$PRODUCT_VERSION"
-  sudo python3 - "$PRODUCT_TAG" <<'PY'
+  sudo python3 - "$PRODUCT_TAG" "${1:-empty}" <<'PY'
 import hashlib
 import json
 from pathlib import Path
@@ -108,9 +111,11 @@ for name in ('hiddify-unifi-panel.service', 'hiddify-unifi-connections.service',
     assert installed.is_file() and not installed.is_symlink()
     assert owned.read_bytes() == installed.read_bytes()
 assert (root / 'managed').is_dir()
-assert not any((root / 'managed').iterdir())
+expected_slots = [] if sys.argv[2] == 'empty' else ['1']
+assert sys.argv[2] in ('empty', 'fixture')
+assert sorted(path.name for path in (root / 'managed').iterdir()) == expected_slots
 assert not Path('/data/awg-native').exists()
-print('PASS: published version, Core digest, managed service ownership and empty connection state verified')
+print('PASS: published version, Core digest, managed service ownership and expected connection state verified')
 PY
   sudo test -x /data/hiddify-native/bin/hiddify-core
   sudo test -f /usr/share/hiddify-unifi-panel/index.html
@@ -124,15 +129,197 @@ curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 "$BOOTSTRAP_URL" \
 verify_installed
 echo "PASS: anonymous public tag bootstrap selected a fresh installation without Amnezia"
 
+# Build a disabled dev.1 connection directly from the installed public package.
+# No native API is called and fake systemctl never launches a connection. The
+# expected file digests and stable identifiers stay outside product storage.
+cat > "$PROOF_DIR/managed-fixture.py" <<'PY'
+import copy
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+CONNECTION_ID = '1234567890abcdef1234567890abcdef'
+NETWORK_ID = '12345678-1234-4234-8234-123456789abc'
+BUNDLE_FILES = {'connection.json', 'identity.json', 'native-client.conf', 'core.json'}
+
+
+def require(condition, code):
+    if not condition:
+        raise SystemExit('FAIL: managed_fixture_' + code)
+
+
+def digest(content):
+    return hashlib.sha256(content).hexdigest()
+
+
+def subscription_hashes(root):
+    directory = root / 'subscriptions'
+    require(directory.is_dir() and not directory.is_symlink(), 'subscription_directory')
+    result = {}
+    for path in sorted(directory.rglob('*')):
+        require(not path.is_symlink(), 'subscription_symlink')
+        if path.is_file():
+            result[path.relative_to(directory).as_posix()] = digest(path.read_bytes())
+    return result
+
+
+def create(root, snapshot):
+    from hiddify_unifi.connections import OWNER, bundle, read_record, write_record
+    from hiddify_unifi.endpoint import new_identity, render
+    from hiddify_unifi.engine import config_bytes
+    from hiddify_unifi.subscriptions import SubscriptionStore, atomic_write, endpoints_from_config
+
+    require(not snapshot.exists(), 'snapshot_already_exists')
+    require(not any((root / 'managed').iterdir()), 'nonempty_managed_before_fixture')
+    parsed = {'outbounds': [{
+        'type': 'vless', 'tag': 'Public installer fixture server',
+        'server': 'proxy.example.invalid', 'server_port': 443,
+        'uuid': '11111111-1111-4111-8111-111111111111',
+        'transport': {'type': 'ws', 'path': '/public-installer-fixture'},
+    }]}
+    source = config_bytes(parsed)
+    entries = endpoints_from_config(parsed)
+    store = SubscriptionStore(root, fetcher=lambda _: source,
+                              parser=lambda _: copy.deepcopy(entries))
+    store.add('public-smoke', 'https://example.invalid/public-managed-smoke')
+    prepared = render(parsed, entries[0]['id'], 1, new_identity(1))
+    legacy = json.loads(prepared['config'])
+    del legacy['dns']
+    del legacy['route']['default_interface']
+    del legacy['route']['default_domain_resolver']
+    del legacy['outbounds'][0]['inet4_bind_address']
+    del legacy['outbounds'][0]['inet6_bind_address']
+    payloads = {
+        'identity.json': (json.dumps(prepared['identity'], sort_keys=True) + '\n').encode(),
+        'native-client.conf': prepared['native_config'].encode(),
+        'core.json': config_bytes(legacy),
+    }
+    record = {
+        'schema': 1, 'owner': OWNER, 'slot': 1, 'generation': 7,
+        'connection_id': CONNECTION_ID, 'network_id': NETWORK_ID,
+        'name': 'Public installer migration fixture', 'alias': 'public-smoke',
+        'endpoint_id': entries[0]['id'], 'endpoint_name': entries[0]['name'],
+        'protocol': entries[0]['protocol'], 'health_port': prepared['health_port'],
+        'enabled': False, 'state': 'disabled', 'message': '', 'transaction': None,
+        'created_at': 1, 'updated_at': 1,
+        'files': {name: digest(content) for name, content in payloads.items()},
+    }
+    directory = root / 'managed/1'
+    directory.mkdir(mode=0o700)
+    for name, content in payloads.items():
+        atomic_write(directory / name, content)
+    write_record(root, record)
+    bundle(root, read_record(root, 1))
+    expected = {
+        'owner': 'hiddify-unifi-public-installer-proof',
+        'record': {key: record[key] for key in (
+            'connection_id', 'network_id', 'name', 'alias', 'endpoint_id',
+            'endpoint_name', 'protocol', 'enabled', 'state', 'health_port')},
+        'generation': record['generation'], 'files': record['files'],
+        'new_core_sha256': digest(prepared['config']),
+        'subscriptions': subscription_hashes(root),
+    }
+    atomic_write(snapshot, (json.dumps(expected, sort_keys=True) + '\n').encode())
+    print('PASS: disabled owned dev.1 fixture prepared with real keys and saved subscription; no native profile created')
+
+
+def load_expected(snapshot):
+    require(snapshot.is_file() and not snapshot.is_symlink(), 'snapshot_missing')
+    expected = json.loads(snapshot.read_bytes())
+    require(expected.get('owner') == 'hiddify-unifi-public-installer-proof', 'snapshot_owner')
+    require(expected['record']['connection_id'] == CONNECTION_ID
+            and expected['record']['network_id'] == NETWORK_ID, 'snapshot_identity')
+    return expected
+
+
+def verify(root, expected):
+    from hiddify_unifi.connections import bundle, read_record
+
+    managed = root / 'managed'
+    require(managed.is_dir() and not managed.is_symlink(), 'managed_directory')
+    require(sorted(path.name for path in managed.iterdir()) == ['1'], 'unexpected_connections')
+    directory = managed / '1'
+    require(directory.is_dir() and not directory.is_symlink(), 'slot_directory')
+    require({path.name for path in directory.iterdir()} == BUNDLE_FILES, 'unexpected_bundle_files')
+    require(directory.stat().st_mode & 0o777 == 0o700, 'slot_permissions')
+    record = read_record(root, 1)
+    for key, value in expected['record'].items():
+        require(record.get(key) == value, 'record_identity_or_selection_changed')
+    require(record['enabled'] is False and record['transaction'] is None, 'fixture_not_disabled')
+    require(record['generation'] == expected['generation'] + 1, 'migration_generation')
+    bundle(root, record)
+    for path in directory.iterdir():
+        require(path.is_file() and not path.is_symlink(), 'bundle_file_ownership')
+        require(path.stat().st_uid == 0 and path.stat().st_mode & 0o777 == 0o600, 'bundle_permissions')
+    for name in ('identity.json', 'native-client.conf'):
+        require(digest((directory / name).read_bytes()) == expected['files'][name], 'native_identity_changed')
+        require(record['files'][name] == expected['files'][name], 'native_identity_record_changed')
+    core_hash = digest((directory / 'core.json').read_bytes())
+    require(core_hash == expected['new_core_sha256'], 'core_not_migrated_to_current_renderer')
+    require(core_hash != expected['files']['core.json'], 'core_not_changed')
+    require(record['files']['core.json'] == core_hash, 'core_record_digest')
+    require(subscription_hashes(root) == expected['subscriptions'], 'subscription_changed')
+    return directory
+
+
+def main():
+    action, state, expected_path = sys.argv[1:]
+    root, snapshot = Path(state), Path(expected_path)
+    if action == 'create':
+        create(root, snapshot)
+        return
+    expected = load_expected(snapshot)
+    if action == 'persistent':
+        require(subscription_hashes(root) == expected['subscriptions'], 'removed_subscription_data')
+        require(not any((root / 'managed').iterdir()), 'remaining_fixture_after_remove')
+        print('PASS: removal preserved exact saved subscription files and left no synthetic connections')
+        return
+    directory = verify(root, expected)
+    record_hash = digest((directory / 'connection.json').read_bytes())
+    if action == 'check':
+        from hiddify_unifi.subscriptions import atomic_write
+
+        expected['verified_record_sha256'] = record_hash
+        atomic_write(snapshot, (json.dumps(expected, sort_keys=True) + '\n').encode())
+        print('PASS: public upgrade migrated the legacy Core configuration and preserved keys, native configuration, IDs, selection and subscription bytes')
+    elif action == 'remove-fixture':
+        require(record_hash == expected.get('verified_record_sha256'), 'changed_fixture_before_cleanup')
+        # Delete exactly the verified synthetic bundle, never an unknown slot.
+        for name in sorted(BUNDLE_FILES):
+            (directory / name).unlink()
+        directory.rmdir()
+        require(not any((root / 'managed').iterdir()), 'unexpected_connections_after_cleanup')
+        print('PASS: only the verified synthetic disabled connection was removed before testing product uninstall')
+    else:
+        raise SystemExit('FAIL: managed_fixture_unknown_action')
+
+
+try:
+    main()
+except SystemExit:
+    raise
+except Exception:
+    # Never print generated key material, configuration, or arbitrary errors.
+    raise SystemExit('FAIL: managed_fixture_unexpected_error') from None
+PY
+sudo env PATH="$MOCK_PATH" PYTHONPATH=/opt/hiddify-unifi/lib \
+  python3 "$PROOF_DIR/managed-fixture.py" create /data/hiddify-native "$PROOF_DIR/managed-expected.json"
+
 sudo env PATH="$MOCK_PATH" python3 scripts/create_unifi_ui_fixture.py legacy-ui --root / \
   --snapshot "$SNAPSHOT" --version "$PRODUCT_VERSION"
 touch "$PROOF_DIR/fake-bin/legacy-client-active"
 curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 "$BOOTSTRAP_URL" \
   -o /tmp/hiddify-install.sh && sudo env PATH="$MOCK_PATH" bash /tmp/hiddify-install.sh
 test ! -f "$PROOF_DIR/fake-bin/legacy-client-active"
-verify_installed
+test ! -f "$PROOF_DIR/fake-bin/unexpected-managed-start"
+verify_installed fixture
+sudo env PYTHONPATH=/opt/hiddify-unifi/lib \
+  python3 "$PROOF_DIR/managed-fixture.py" check /data/hiddify-native "$PROOF_DIR/managed-expected.json"
 echo "PASS: the same default public command upgraded an owned installation and stopped its diagnostic proxy"
 
+sudo env PYTHONPATH=/opt/hiddify-unifi/lib \
+  python3 "$PROOF_DIR/managed-fixture.py" remove-fixture /data/hiddify-native "$PROOF_DIR/managed-expected.json"
 curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 "$BOOTSTRAP_URL" \
   -o /tmp/hiddify-install.sh && sudo env PATH="$MOCK_PATH" bash /tmp/hiddify-install.sh --remove
 for unit in hiddify-unifi-client.service hiddify-unifi-panel.service \
@@ -147,6 +334,7 @@ sudo test ! -e /data/hiddify-native/bin/.hiddify-unifi-core.json
 sudo python3 scripts/create_unifi_ui_fixture.py restored --root / --snapshot "$SNAPSHOT"
 test ! -e /data/awg-native
 test -d /data/hiddify-native
+sudo python3 "$PROOF_DIR/managed-fixture.py" persistent /data/hiddify-native "$PROOF_DIR/managed-expected.json"
 echo "PASS: explicit public removal restored exact stock JavaScript, portal and nginx; persistent data directory remains"
 
 # Download separately before the negative check: a failed HTTP request must

@@ -3,23 +3,25 @@
 Native Hiddify connections for UniFi gateways, following the connection model
 used by [Amnezia UniFi](https://github.com/iskyneon/amnezia-unifi).
 
-**This development branch replaces alpha.5's local-proxy/disabled-profile
-workflow with saved native connections. It is not a published gateway-verified
-release.** The published [alpha.5 release](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.5)
-does not provide this lifecycle. The main-branch bootstrap still selects alpha.5;
-use the version-pinned command below for this development prerelease.
+**This development prerelease provides saved native connections.**
+Version `0.1.0-alpha.6-dev.2` corrects a local WireGuard listener failure found
+after the first SkyHome trial. ARM64 checks cover policy-routing-only egress;
+physical gateway acceptance remains in progress. The main-branch bootstrap
+still selects alpha.5; use the version-pinned command below.
 
 ## Install or upgrade this version
 
 Run as root on the UniFi gateway:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/iskyneon/hiddify-unifi/v0.1.0-alpha.6-dev.1/install.sh -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh
+curl -fsSL https://raw.githubusercontent.com/iskyneon/hiddify-unifi/v0.1.0-alpha.6-dev.2/install.sh -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh
 ```
 
 The same command installs on a clean gateway or upgrades an existing complete
 Hiddify installation. It downloads the full precompiled package, checks SHA-256
-and preserves subscriptions. See the [release notes](docs/releases/v0.1.0-alpha.6-dev.1.md).
+and preserves subscriptions. The upgrade also corrects owned saved connection
+configs while retaining their native profile IDs and WireGuard keys.
+See the [release notes](docs/releases/v0.1.0-alpha.6-dev.2.md).
 
 ## The connection model
 
@@ -47,7 +49,8 @@ and traffic selection stay in UniFi, as in Amnezia UniFi.
   a connection.
 
 **Online** requires an enabled owned native peer, a fresh WireGuard handshake,
-and a recent successful HTTPS request through the selected proxy. Public IP and request
+the expected UDP listener owned by the managed Core process, and a recent
+successful HTTPS request through the selected proxy. Public IP and request
 latency come from that request. This is upstream health; it does not establish
 that a particular LAN policy is forwarding traffic. Missing or unavailable
 native handshake evidence is not reported as Online.
@@ -71,6 +74,14 @@ addresses are accepted for that peer.
 The UDP listener binds to the loopback **interface** using `bind_interface`.
 The service has `CAP_NET_RAW` for that bind and has no `CAP_NET_ADMIN`. Requests
 to the endpoint's own address and loopback destinations are rejected.
+
+Core uses loopback availability to keep this local listener open even when the
+gateway's default route lives in a policy table. Explicit wildcard source
+addresses on the selected proxy and the system DNS resolver keep their egress
+under the kernel's existing routing. This does not install host routes or
+change UniFi policy rules. Startup and the final HTTPS check both verify the
+listener's process ownership; a SOCKS-only process reports a local WireGuard
+failure.
 
 ## Independent installation and ownership
 

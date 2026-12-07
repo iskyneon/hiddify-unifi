@@ -99,7 +99,14 @@ class PanelAuthTests(unittest.TestCase):
             body = json.dumps(value) if value is not None else None
             if body is not None:
                 request_headers["Content-Type"] = "application/json"
-            client.request(method, path, body=body, headers=request_headers)
+            try:
+                client.request(method, path, body=body, headers=request_headers)
+            except BrokenPipeError:
+                # HTTPConnection sends headers and body separately. An early
+                # authorization rejection can close the socket before the body
+                # write. Its real HTTP response is still required below; a
+                # missing/malformed response must continue to fail this test.
+                pass
             response = client.getresponse()
             raw = response.read()
             self.last_csrf = response.getheader("X-CSRF-Token") or ""
@@ -254,16 +261,63 @@ class PanelAuthTests(unittest.TestCase):
         payload = {"slot": 1, "connection_id": "a" * 32, "enabled": True}
         headers = {**self.admin, "X-Expected-Csrf-Token": "token",
                    "X-Provided-Csrf-Token": "token"}
-        for bad in (headers, {**headers, **self.csrf, "X-UserRole": "viewer"},
-                    {**headers, **self.csrf, "X-Provided-Csrf-Token": "wrong"}):
-            status, _ = self.request("POST", "/connections/enable", bad, payload)
-            self.assertEqual(status, 403)
+        invalid = (
+            (headers, "Native UniFi operation requires same-origin admin session"),
+            ({**headers, **self.csrf, "X-UserRole": "viewer"}, "UniFi administrator session required"),
+            ({**headers, **self.csrf, "X-Provided-Csrf-Token": "wrong"},
+             "Refresh the UniFi page: CSRF token is unavailable or expired"),
+        )
+        for bad, expected_error in invalid:
+            with self.subTest(error=expected_error):
+                status, response = self.request("POST", "/connections/enable", bad, payload)
+                self.assertEqual(status, 403)
+                self.assertEqual(response, {"error": expected_error})
         self.assertEqual(self.provider.calls, [])
         status, response = self.request("POST", "/connections/enable",
                                         {**headers, **self.csrf}, payload)
         self.assertEqual(status, 200)
         self.assertEqual(response["state"], "connecting")
         self.assertEqual(self.provider.calls[0][2:], ("/connections/enable", payload))
+
+    def test_early_rejection_response_is_read_after_body_write_breaks(self):
+        payload = {"slot": 1, "connection_id": "a" * 32, "enabled": True}
+        body_bytes = json.dumps(payload).encode("ascii")
+        closed = threading.Event()
+        broken_writes = []
+        shutdown = self.server.shutdown_request
+        send = UnixHTTP.send
+
+        def finish_response(request):
+            shutdown(request)
+            closed.set()
+
+        def send_after_rejection(client, data):
+            if data == body_bytes:
+                self.assertTrue(closed.wait(4), "Server must reject the headers before the body write")
+                try:
+                    return send(client, data)
+                except BrokenPipeError:
+                    broken_writes.append(True)
+                    raise
+            return send(client, data)
+
+        # Preserve the real handler, socket and response. Delay only the body
+        # send until its missing-origin rejection has closed the server end.
+        headers = {**self.admin, "X-Expected-Csrf-Token": "token",
+                   "X-Provided-Csrf-Token": "token"}
+        with patch.object(self.server, "shutdown_request", side_effect=finish_response), \
+                patch.object(UnixHTTP, "send", new=send_after_rejection):
+            status, response = self.request("POST", "/connections/enable", headers, payload)
+        self.assertEqual(broken_writes, [True])
+        self.assertEqual(status, 403)
+        self.assertEqual(response, {"error": "Native UniFi operation requires same-origin admin session"})
+        self.assertEqual(self.provider.calls, [])
+
+    def test_broken_write_without_an_http_response_is_not_an_authorization_result(self):
+        with patch.object(UnixHTTP, "request", side_effect=BrokenPipeError), \
+                self.assertRaises(http.client.ResponseNotReady):
+            self.request("POST", "/connections/enable", self.admin, {"enabled": True})
+        self.assertEqual(self.provider.calls, [])
 
     def test_static_ui_never_uses_innerhtml_to_render_untrusted_names(self):
         base = Path(__file__).resolve().parents[1] / "web"
