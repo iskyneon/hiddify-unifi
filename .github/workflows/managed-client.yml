@@ -1,0 +1,49 @@
+name: Functional Hiddify Test Client (ARM64 + real subscription)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/managed-client.yml
+      - src/hiddify_unifi/client_runtime.py
+      - src/hiddify_unifi/web_panel.py
+      - scripts/test_managed_client.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: managed-hiddify-test-client
+  cancel-in-progress: false
+
+jobs:
+  managed:
+    name: Import, connect, HTTPS, stop (real ARM64 Hiddify Core)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v5
+      - name: Require existing Actions subscription secret
+        env:
+          HIDDIFY_SUBSCRIPTION_URL: ${{ secrets.HIDDIFY_SUBSCRIPTION_URL }}
+        run: |
+          test -n "$HIDDIFY_SUBSCRIPTION_URL" || {
+            echo "::error::Missing HIDDIFY_SUBSCRIPTION_URL repository secret"
+            exit 1
+          }
+      - name: Download SHA-pinned official ARM64 Core v6.0.0
+        run: |
+          set -Eeuo pipefail
+          bash scripts/package_core.sh "$RUNNER_TEMP/archive"
+          mkdir -p "$RUNNER_TEMP/core"
+          tar -xzf "$RUNNER_TEMP/archive/hiddify-unifi-core-v6.0.0-linux-arm64.tar.gz" \
+            -C "$RUNNER_TEMP/core"
+          (cd "$RUNNER_TEMP/core" && sha256sum --check SHA256SUMS)
+      - name: Drive actual managed-client start HTTPS probe and stop
+        env:
+          HIDDIFY_SUBSCRIPTION_URL: ${{ secrets.HIDDIFY_SUBSCRIPTION_URL }}
+          HIDDIFY_CORE_BIN: "${{ runner.temp }}/core/bin/hiddify-core"
+          PYTHONPATH: ${{ github.workspace }}/src
+        run: |
+          python3 scripts/test_managed_client.py
