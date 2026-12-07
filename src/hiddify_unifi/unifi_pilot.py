@@ -205,6 +205,56 @@ class NativePilot:
             raise ProvisionError("Existing enabled PBR route overlaps the selected target")
         return spec, identity, raw, target, networks, routes
 
+    def inspect(self, slot: int) -> dict:
+        """Read-only reconciliation report; never expose keys or raw payloads."""
+        with _exclusive(self.root):
+            journal = self._read_journal(slot)
+            networks, routes = self.api.networks(), self.api.routes()
+            filename, marker = _profile_filename(slot), _route_marker(slot)
+            named_profiles = [x for x in networks
+                              if x.get("wireguard_client_configuration_filename") == filename]
+            named_routes = [x for x in routes if x.get("description") == marker]
+            if journal is None:
+                return {
+                    "slot": slot,
+                    "state": "unowned-objects-present" if named_profiles or named_routes
+                             else "not-provisioned",
+                    "native_profile": "unowned" if named_profiles else "absent",
+                    "pbr": "unowned" if named_routes else "absent",
+                    "changes_made": False,
+                }
+            profile_id, route_id = journal.get("profile_id"), journal.get("route_id")
+            target = journal.get("target_devices")
+            found_profile = [x for x in networks if x.get("_id") == profile_id] if profile_id else []
+            found_route = [x for x in routes if x.get("_id") == route_id] if route_id else []
+            native_status = ("disabled-owned" if len(found_profile) == 1 and
+                             _profile_matches(found_profile[0], profile_id, filename)
+                             else "absent" if profile_id and not found_profile
+                             else "unknown-or-conflicting" if named_profiles or found_profile
+                             else "not-created")
+            route_status = ("disabled-owned" if len(found_route) == 1 and
+                            _route_matches(found_route[0], route_id, profile_id,
+                                           target, marker)
+                            else "absent" if route_id and not found_route
+                            else "unknown-or-conflicting" if named_routes or found_route
+                            else "not-created")
+            is_ready = (journal.get("state") == "ready-disabled"
+                        and native_status == "disabled-owned"
+                        and route_status == "disabled-owned")
+            is_conflict = (
+                native_status == "unknown-or-conflicting"
+                or route_status == "unknown-or-conflicting"
+            )
+            state = ("ready-disabled" if is_ready else
+                     "manual-review" if is_conflict else "incomplete")
+            return {
+                "slot": slot, "state": state,
+                "transaction_state": journal.get("state"),
+                "native_profile": native_status, "pbr": route_status,
+                "changes_made": False,
+                "activation_supported": False,
+            }
+
     def plan(self, slot: int, name: str, kind: str, value: str) -> dict:
         with _exclusive(self.root):
             if self._read_journal(slot):
