@@ -99,7 +99,7 @@ restore() {
     PYTHONPATH="$PACKAGE/lib" python3 -m hiddify_unifi.panel_routes --sync || true
     systemctl start "$PANEL" || true
   fi
-  rm -f "$STATE/bin/hiddify-core.new.$$" "$STATE/bin/.hiddify-unifi-core.json.new.$$"
+  rm -f "$STATE/bin/hiddify-core.new.$$" "$STATE/bin/.hiddify-unifi-core.json.stage"
   rm -rf "$TEMP"
 }
 trap 'restore "$?"' EXIT
@@ -122,7 +122,7 @@ systemctl stop "$PANEL"
 CHANGED=1
 install -m 0755 "$SOURCE/src/bin/hiddify-core" "$STATE/bin/hiddify-core.new.$$"
 mv -f "$STATE/bin/hiddify-core.new.$$" "$BIN"
-python3 - "$BIN" "$STATE/bin/.hiddify-unifi-core.json.new.$$" <<'PY'
+python3 - "$BIN" "$STATE/bin/.hiddify-unifi-core.json.stage" <<'PY'
 import hashlib, json, sys
 from pathlib import Path
 binary, target = map(Path, sys.argv[1:])
@@ -134,7 +134,7 @@ info = {"schema": 1, "owner": "hiddify-unifi-test",
 target.write_text(json.dumps(info, sort_keys=True) + "\n")
 target.chmod(0o600)
 PY
-mv -f "$STATE/bin/.hiddify-unifi-core.json.new.$" "$MARKER"
+mv -f "$STATE/bin/.hiddify-unifi-core.json.stage" "$MARKER"
 PYTHONPATH="$SOURCE/src" python3 -m hiddify_unifi.native_ui --stage "$SOURCE/web/native-panel.js"
 
 rm -rf "$PACKAGE/lib/hiddify_unifi" "$PACKAGE/deploy" "$PUBLIC"
