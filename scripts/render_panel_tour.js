@@ -1,6 +1,6 @@
 "use strict";
 // Render the shipped native component in an isolated, fully offline demo host.
-const fs = require("node:fs"), path = require("node:path"), {pathToFileURL} = require("node:url");
+const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm"), {pathToFileURL} = require("node:url");
 const {chromium} = require("playwright");
 const root = path.resolve(__dirname, "..");
 const output = path.resolve(process.env.PANEL_TOUR_DIR || path.join(root, "dist/panel-tour"));
@@ -18,11 +18,15 @@ const scenes = [
   {id: "settings", title: "Health settings and versions", duration: 4000},
 ];
 let template = read("assets/demo/unifi-shell.html")
-  .replace('<script src="/fixture/react.js"></script>', inline(packageAsset("react", "umd/react.production.min.js")))
-  .replace('<script src="/fixture/react-dom.js"></script>', inline(packageAsset("react-dom", "umd/react-dom.production.min.js")))
-  .replace('<script src="/fixture/native-panel.js"></script>',
+  .replace('<script src="/fixture/react.js"></script>', () => inline(packageAsset("react", "umd/react.production.min.js")))
+  .replace('<script src="/fixture/react-dom.js"></script>', () => inline(packageAsset("react-dom", "umd/react-dom.production.min.js")))
+  .replace('<script src="/fixture/native-panel.js"></script>', () =>
     inline('if (!location.hash.includes("/settings/vpn/hiddify")) location.hash = "/default/settings/vpn/hiddify";\n' + read("assets/demo/mock-api.js")) + "\n" + inline(read("web/native-panel.js")))
-  .replace("</body>", inline(read("assets/demo/storyboard.js")) + "\n</body>");
+  .replace("</body>", () => inline(read("assets/demo/storyboard.js")) + "\n</body>");
+// Inline code is inserted through callbacks: replacement-string $ tokens must
+// never rewrite JavaScript. Parse the actual embedded scripts before capture.
+for (const [index, script] of [...template.matchAll(/<script>([\s\S]*?)<\/script>/g)].entries())
+  new vm.Script(script[1], {filename: "demo-inline-" + index + ".js"});
 fs.mkdirSync(path.join(output, "screenshots"), {recursive: true});
 fs.mkdirSync(path.join(output, "html"), {recursive: true});
 fs.writeFileSync(path.join(output, "index.html"), template);
