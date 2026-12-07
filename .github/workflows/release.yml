@@ -1,0 +1,195 @@
+name: Build and publish complete Hiddify UniFi product
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: hiddify-unifi-product-release
+  cancel-in-progress: false
+
+env:
+  VERSION: "0.1.0-alpha.1"
+  UPSTREAM_COMMIT: "e2975bc3daf6a7571623637deebd9beb54fcfaba"
+  BUNDLE: "hiddify-unifi-v0.1.0-alpha.1.run"
+  PRODUCT_TAG: "v0.1.0-alpha.1"
+
+jobs:
+  product:
+    name: Build ARM64 Core, commit src/bin, test and publish all-in-one .run
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 85
+    steps:
+      - name: Checkout own complete application source
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: true
+      - name: Checkout pinned upstream Hiddify Core source
+        uses: actions/checkout@v5
+        with:
+          repository: hiddify/hiddify-core
+          ref: e2975bc3daf6a7571623637deebd9beb54fcfaba
+          path: upstream
+          submodules: recursive
+          fetch-depth: 1
+      - name: Verify native ARM64 toolchain source
+        run: |
+          set -Eeuo pipefail
+          test "$(uname -m)" = "aarch64"
+          test "$(git -C upstream rev-parse HEAD)" = "$UPSTREAM_COMMIT"
+          test -f upstream/go.mod
+          test -f src/build.py
+      - name: Setup upstream pinned Go toolchain
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: upstream/go.mod
+          cache-dependency-path: upstream/go.sum
+      - name: Compile Core on Actions ARM64, never on a UniFi gateway
+        shell: bash
+        working-directory: upstream
+        env:
+          GOOS: linux
+          GOARCH: arm64
+          CGO_ENABLED: "0"
+          GOTOOLCHAIN: auto
+        run: |
+          set -Eeuo pipefail
+          TAGS="$(make -s --no-print-directory NAIVE=0 print-CLI_TAGS)"
+          go build -trimpath -tags "$TAGS,with_purego" \
+            -ldflags="-s -w -buildid= -checklinkname=0 -X github.com/hiddify/hiddify-core/v2/hcommon/constants.Version=v6.0.0" \
+            -o "$GITHUB_WORKSPACE/src/bin/hiddify-core" ./cmd/main/
+          chmod 755 "$GITHUB_WORKSPACE/src/bin/hiddify-core"
+      - name: Validate binary and record source provenance
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          file src/bin/hiddify-core | grep -q 'ARM aarch64'
+          src/bin/hiddify-core version
+          cp upstream/LICENSE.md src/bin/LICENSE-HIDDIFY-CORE.md
+          cat > src/bin/BUILD-INFO.txt <<EOF
+          Built by iskyneon/hiddify-unifi GitHub Actions
+          Source: https://github.com/hiddify/hiddify-core
+          Source tag: v6.0.0
+          Source SHA: $UPSTREAM_COMMIT
+          Target: linux/arm64
+          Build type: native pure-Go (NAIVE=0)
+          Product release: v$VERSION
+          EOF
+          python3 - <<'PY'
+          from pathlib import Path
+          import json, hashlib
+          meta = Path("src/bin/versions.json")
+          data = json.loads(meta.read_text())
+          binary = Path("src/bin/hiddify-core")
+          item = data["components"]["hiddify-core"]
+          assert item["source_commit"] == "e2975bc3daf6a7571623637deebd9beb54fcfaba"
+          item["binary_sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
+          item["product_release"] = "v0.1.0-alpha.1"
+          item["bundled"] = True
+          data["architecture"] = "linux/arm64"
+          meta.write_text(json.dumps(data, indent=2) + "\n")
+          print("PASS: committed binary provenance and SHA-256 manifest")
+          PY
+      - name: Run source and frontend tests
+        run: |
+          set -Eeuo pipefail
+          python3 -m compileall -q src tests
+          PYTHONPATH=src python3 -m unittest discover -s tests -q
+          node --check web/app.js
+          bash -n install.sh
+          for script in deploy/*.sh; do bash -n "$script"; done
+          python3 src/build.py
+      - name: Verify standalone release archive includes binary, web and installer
+        run: |
+          set -Eeuo pipefail
+          cd dist
+          sha256sum -c "hiddify-unifi-v$VERSION.sha256"
+          cd ..
+          sh "dist/$BUNDLE" --extract "$RUNNER_TEMP/hiddify-package"
+          test -x "$RUNNER_TEMP/hiddify-package/package/src/bin/hiddify-core"
+          test -f "$RUNNER_TEMP/hiddify-package/package/web/index.html"
+          test -f "$RUNNER_TEMP/hiddify-package/package/web/app.js"
+          test -f "$RUNNER_TEMP/hiddify-package/package/deploy/product.sh"
+          test -f "$RUNNER_TEMP/hiddify-package/package/src/hiddify_unifi/web_panel.py"
+          cmp src/bin/hiddify-core "$RUNNER_TEMP/hiddify-package/package/src/bin/hiddify-core"
+          echo "PASS: standalone .run contains precompiled Core and complete Hiddify web app"
+      - name: Simulate package installation and upgrade on isolated ARM64 test runner
+        run: |
+          set -Eeuo pipefail
+          sudo groupadd -f nginx
+          sudo mkdir -p /data/unifi-core/config/http /usr/share/unifi-core/http \
+            /usr/lib/unifi/webapps/ROOT/app-unifi
+          cat > "$RUNNER_TEMP/original-nginx.conf" <<'EOT'
+          # UniFi shared nginx locations
+          # AWG-NATIVE-BEGIN
+          location /proxy/network/awg-native/ { proxy_pass http://unix:/run/awg-native/api.sock:/; }
+          # AWG-NATIVE-END
+          EOT
+          sudo cp "$RUNNER_TEMP/original-nginx.conf" /data/unifi-core/config/http/shared-runnable-network.conf
+          for name in auth security proxy; do
+            echo '# mock UniFi authenticated include' | sudo tee "/usr/share/unifi-core/http/$name.conf" >/dev/null
+          done
+          mkdir -p "$RUNNER_TEMP/fake-bin"
+          cat > "$RUNNER_TEMP/fake-bin/systemctl" <<'SH'
+          #!/bin/sh
+          case "$1" in
+            is-enabled) exit 1 ;;
+            is-active)
+              if [ "$3" = "hiddify-unifi-client.service" ]; then exit 3; fi
+              exit 0 ;;
+            *) exit 0 ;;
+          esac
+          SH
+          cat > "$RUNNER_TEMP/fake-bin/nginx" <<'SH'
+          #!/bin/sh
+          [ "$1" = "-t" ] || exit 1
+          exit 0
+          SH
+          chmod 755 "$RUNNER_TEMP/fake-bin/systemctl" "$RUNNER_TEMP/fake-bin/nginx"
+          MOCK_PATH="$RUNNER_TEMP/fake-bin:$PATH"
+          sudo env PATH="$MOCK_PATH" sh "dist/$BUNDLE" --install-test
+          sudo test -f /usr/share/hiddify-unifi-panel/app.js
+          sudo test -x /data/hiddify-native/bin/hiddify-core
+          sudo env PATH="$MOCK_PATH" sh "dist/$BUNDLE" --upgrade-test
+          sudo test -f /usr/share/hiddify-unifi-panel/index.html
+          sudo grep -q '^# AWG-NATIVE-BEGIN' /data/unifi-core/config/http/shared-runnable-network.conf
+          sudo env PATH="$MOCK_PATH" sh "dist/$BUNDLE" --remove-test
+          cmp "$RUNNER_TEMP/original-nginx.conf" /data/unifi-core/config/http/shared-runnable-network.conf
+          echo "PASS: single product install/upgrade/uninstall preserve AmneziaWG routes"
+      - name: Commit verified ARM64 binary into src/bin
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f src/bin/hiddify-core src/bin/versions.json \
+            src/bin/LICENSE-HIDDIFY-CORE.md src/bin/BUILD-INFO.txt
+          if ! git diff --cached --quiet; then
+            git commit -m "Build verified ARM64 Core for Hiddify UniFi v$VERSION"
+            git push origin HEAD:main
+          fi
+          echo "RELEASE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: Publish one complete Hiddify UniFi versioned release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          if gh release view "$PRODUCT_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Product release tag already exists; refusing to overwrite." >&2
+            exit 1
+          fi
+          gh release create "$PRODUCT_TAG" \
+            "dist/$BUNDLE" "dist/hiddify-unifi-v$VERSION.sha256" \
+            "src/bin/versions.json" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$RELEASE_SHA" \
+            --title "Hiddify UniFi v$VERSION" \
+            --notes "All-in-one experimental Hiddify UniFi: compiled ARM64 Core in src/bin, private subscription manager, local proxy client and authenticated UniFi web panel. Includes UniFi CSRF/alias fixes. Native LAN PBR is not active. Uses the Amnezia UniFi packaging architecture." \
+            --prerelease
+          echo "Published complete Hiddify UniFi product release from committed source and binaries."
