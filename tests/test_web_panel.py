@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from hiddify_unifi.web_panel import (
-    StateProvider, UnixServer, make_handler, _same_origin,
+    StateProvider, UnixServer, make_handler, _same_origin, PanelError,
 )
 from hiddify_unifi.unifi_api import UniFiAPIError
 
@@ -23,6 +23,8 @@ class FakeProvider:
                 "subscriptions": [{"alias": "test", "count": 7}],
                 "slots": [], "activation_supported": False}
     def plan(self, owner, body):
+        if set(body) != {"slot", "name", "target_type", "target_value"}:
+            raise PanelError("Invalid request fields")
         self.calls.append(("plan", owner, body))
         return {"slot": body["slot"], "state": "planned-only",
                 "changes_made": False, "kill_switch": True}
