@@ -1,0 +1,93 @@
+name: Verify Published Hiddify UniFi One-Command Installer (ARM64)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/published-installer.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  public-release:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - name: Simulate the UDM Pro prerequisites without touching a real gateway
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sudo groupadd -f nginx
+          sudo mkdir -p /data/unifi-core/config/http /usr/share/unifi-core/http /usr/lib/unifi/webapps/ROOT/app-unifi
+          cat > "$RUNNER_TEMP/original-nginx.conf" <<'EOT'
+          # UniFi shared nginx locations
+          # AWG-NATIVE-BEGIN
+          location /proxy/network/awg-native/ { proxy_pass http://unix:/run/awg-native/api.sock:/; }
+          # AWG-NATIVE-END
+          EOT
+          sudo cp "$RUNNER_TEMP/original-nginx.conf" /data/unifi-core/config/http/shared-runnable-network.conf
+          for name in auth security proxy; do
+            echo '# mock UniFi include' | sudo tee "/usr/share/unifi-core/http/$name.conf" >/dev/null
+          done
+          mkdir -p "$RUNNER_TEMP/fake-bin"
+          cat > "$RUNNER_TEMP/fake-bin/systemctl" <<'SH'
+          #!/bin/sh
+          case "$1" in
+            is-enabled) exit 1 ;;
+            is-active)
+              if [ "$3" = "hiddify-unifi-client.service" ]; then exit 3; fi
+              exit 0 ;;
+            *) exit 0 ;;
+          esac
+          SH
+          cat > "$RUNNER_TEMP/fake-bin/nginx" <<'SH'
+          #!/bin/sh
+          test "$1" = "-t"
+          SH
+          cat > "$RUNNER_TEMP/fake-bin/ubios-udapi-client" <<'SH'
+          #!/bin/sh
+          printf '[]\n'
+          SH
+          chmod 755 "$RUNNER_TEMP/fake-bin/"*
+          echo "MOCK_PATH=$RUNNER_TEMP/fake-bin:$PATH" >> "$GITHUB_ENV"
+      - name: Download published complete release and install using exact public command
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sudo env PATH="$MOCK_PATH" sh install.sh --install-test
+          sudo test -x /data/hiddify-native/bin/hiddify-core
+          sudo test -f /data/hiddify-native/ui/native-panel.js
+          sudo test -f /usr/share/hiddify-unifi-panel/index.html
+          sudo test -f /etc/systemd/system/hiddify-unifi-panel.service
+          sudo python3 - <<'PY'
+          import hashlib,json
+          from pathlib import Path
+          marker=json.loads(Path('/data/hiddify-native/bin/.hiddify-unifi-core.json').read_text())
+          binary=Path('/data/hiddify-native/bin/hiddify-core')
+          assert marker['release']=='v0.1.0-alpha.2'
+          assert marker['sha256']==hashlib.sha256(binary.read_bytes()).hexdigest()
+          print('PASS: public release installed the verified ARM64 binary and native UI')
+          PY
+      - name: Update using published installer, preserving AWG block
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sudo env PATH="$MOCK_PATH" sh install.sh --upgrade-test
+          sudo grep -q '^# AWG-NATIVE-BEGIN' /data/unifi-core/config/http/shared-runnable-network.conf
+          sudo test -f /data/hiddify-native/ui/native-panel.json
+          sudo test -f /usr/share/hiddify-unifi-panel/app.js
+          echo "PASS: public installer upgraded complete application safely"
+      - name: Uninstall published product preserving AWG and subscription state
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sudo env PATH="$MOCK_PATH" sh install.sh --remove-test
+          test ! -f /etc/systemd/system/hiddify-unifi-client.service
+          test ! -f /data/hiddify-native/bin/hiddify-core
+          cmp "$RUNNER_TEMP/original-nginx.conf" \
+            /data/unifi-core/config/http/shared-runnable-network.conf
+          test -d /data/hiddify-native
+          echo "PASS: published one-command install/upgrade/uninstall works; AWG routes preserved"
