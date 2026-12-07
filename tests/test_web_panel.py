@@ -1,0 +1,187 @@
+"""Read-only local UniFi companion panel tests. No gateway is modified."""
+import http.client
+import json
+from pathlib import Path
+import socket
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from hiddify_unifi.web_panel import (
+    StateProvider, UnixServer, make_handler, _same_origin,
+)
+from hiddify_unifi.unifi_api import UniFiAPIError
+
+
+class FakeProvider:
+    def __init__(self):
+        self.calls = []
+    def state(self, owner):
+        self.calls.append(("state", owner))
+        return {"mode": "read-only", "version": "0.1.0", "changes_made": False,
+                "subscriptions": [{"alias": "test", "count": 7}],
+                "slots": [], "activation_supported": False}
+    def plan(self, owner, body):
+        self.calls.append(("plan", owner, body))
+        return {"slot": body["slot"], "state": "planned-only",
+                "changes_made": False, "kill_switch": True}
+
+
+class UnixHTTP(http.client.HTTPConnection):
+    def __init__(self, path):
+        super().__init__("localhost", timeout=4)
+        self.path_to_socket = path
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path_to_socket)
+
+
+class PanelAuthTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = str(Path(self.temp.name) / "panel.sock")
+        self.provider = FakeProvider()
+        self.server = UnixServer(self.path, make_handler(self.provider))
+        self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.worker.start()
+        self.addCleanup(self.stop_server)
+        self.admin = {"X-UserId": "admin-123", "X-UserRole": "owner"}
+        self.csrf = {"Origin": "https://unifi.example.org",
+                     "Host": "unifi.example.org", "X-Expected-Csrf-Token": "token_secret_123",
+                     "X-Provided-Csrf-Token": "token_secret_123"}
+    def stop_server(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.worker.join(timeout=3)
+    def request(self, method, path, headers=None, value=None):
+        client = UnixHTTP(self.path)
+        try:
+            request_headers = {"Host": "unifi.example.org"}
+            request_headers.update(headers or {})
+            body = json.dumps(value) if value is not None else None
+            if body is not None:
+                request_headers["Content-Type"] = "application/json"
+            client.request(method, path, body=body, headers=request_headers)
+            response = client.getresponse()
+            raw = response.read()
+            return response.status, json.loads(raw)
+        finally:
+            client.close()
+
+    def test_anonymous_or_non_admin_cannot_read(self):
+        status, _ = self.request("GET", "/state")
+        self.assertEqual(status, 403)
+        status, _ = self.request("GET", "/state",
+                                 {"X-UserId": "viewer", "X-UserRole": "viewer"})
+        self.assertEqual(status, 403)
+        self.assertEqual(self.provider.calls, [])
+
+    def test_admin_get_can_only_read_state(self):
+        status, body = self.request("GET", "/state", self.admin)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["mode"], "read-only")
+        self.assertFalse(body["changes_made"])
+        self.assertEqual(self.provider.calls[0][1]["role"], "owner")
+        status, _ = self.request("GET", "/settings", self.admin)
+        self.assertEqual(status, 404)
+        self.assertEqual(len(self.provider.calls), 1)
+
+    def test_same_origin_and_csrf_both_required_for_plan(self):
+        payload = {"slot": 1, "name": "Preview", "target_type": "NETWORK",
+                   "target_value": "a" * 24}
+        status, _ = self.request("POST", "/plan", self.admin, payload)
+        self.assertEqual(status, 403)
+        status, _ = self.request("POST", "/plan",
+                                  {**self.admin, **self.csrf,
+                                   "Origin": "https://evil.example.org"}, payload)
+        self.assertEqual(status, 403)
+        status, _ = self.request("POST", "/plan",
+                                  {**self.admin, **self.csrf,
+                                   "X-Provided-Csrf-Token": "bad-token"}, payload)
+        self.assertEqual(status, 403)
+        status, body = self.request("POST", "/plan",
+                                    {**self.admin, **self.csrf}, payload)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["state"], "planned-only")
+        self.assertEqual(len(self.provider.calls), 1)
+
+    def test_no_mutating_endpoints_even_for_admin(self):
+        for method in ("PUT", "DELETE", "PATCH"):
+            with self.subTest(method=method):
+                status, _ = self.request(method, "/apply-disabled",
+                                         {**self.admin, **self.csrf})
+                self.assertEqual(status, 405)
+        status, _ = self.request("POST", "/apply-disabled",
+                                  {**self.admin, **self.csrf}, {"enabled": False})
+        self.assertEqual(status, 404)
+        self.assertEqual(self.provider.calls, [])
+
+    def test_invalid_request_and_never_echo_secrets(self):
+        status, body = self.request("POST", "/plan",
+                                    {**self.admin, **self.csrf},
+                                    {"subscription": "https://private-url/token"})
+        self.assertEqual(status, 200)
+        # The fake merely receives the submitted plan; the response never echoes it.
+        self.assertNotIn("private-url", json.dumps(body))
+
+    def test_static_ui_never_uses_innerhtml_to_render_untrusted_names(self):
+        base = Path(__file__).resolve().parents[1] / "web"
+        html = (base / "index.html").read_text()
+        script = (base / "app.js").read_text()
+        css = (base / "styles.css").read_text()
+        self.assertIn("Hiddify Client", html)
+        self.assertIn("UniFi Integration", html)
+        self.assertIn("textContent", script)
+        self.assertNotIn(".innerHTML", script)
+        self.assertNotIn("eval(", script)
+        self.assertNotIn("document.cookie", script)
+        self.assertIn("data-tab", html)
+        self.assertIn("@media", css)
+
+
+class StateProviderTests(unittest.TestCase):
+    def test_no_secret_and_no_network_mutations_from_status(self):
+        with tempfile.TemporaryDirectory() as temp:
+            fake = type("FakeAPI", (), {"networks": lambda self: [
+                {"_id": "a" * 24, "name": "Office", "purpose": "corporate",
+                 "privateKey": "SECRET_SHOULD_NOT_APPEAR"},
+                {"_id": "b" * 24, "name": "Existing AWG", "purpose": "vpn-client"},
+            ]})()
+            class FakeNamespace:
+                def __init__(self, root): pass
+                def status(self): return {"exists": False, "owned": False,
+                                          "isolation": "unverified"}
+            with patch("hiddify_unifi.web_panel.LocalUniFiAPI", lambda owner: fake), \
+                 patch("hiddify_unifi.web_panel.Namespace", FakeNamespace), \
+                 patch("hiddify_unifi.web_panel.query_native_clients",
+                       lambda: {"native_clients": 2, "awg_range_occupied": [52001],
+                                "hiddify_range_occupied": [], "free_client_profiles": 2}):
+                state = StateProvider(temp).state({"id": "owner", "role": "owner"})
+            self.assertTrue(state["network_api_available"])
+            self.assertEqual(state["targets"], [{"id": "a" * 24, "name": "Office"}])
+            self.assertEqual(len(state["slots"]), 4)
+            self.assertEqual(state["mode"], "read-only")
+            self.assertFalse(state["activation_supported"])
+            self.assertNotIn("SECRET_SHOULD_NOT_APPEAR", json.dumps(state))
+
+    def test_preview_rejects_all_clients_or_other_fields(self):
+        class FakeAPI:
+            pass
+        provider = StateProvider("/unused")
+        for payload in [
+            {"slot": 1, "name": "VPN", "target_type": "ALL_CLIENTS",
+             "target_value": "a" * 24},
+            {"slot": True, "name": "VPN", "target_type": "NETWORK",
+             "target_value": "a" * 24},
+            {"slot": 1, "name": "VPN", "target_type": "NETWORK",
+             "target_value": "a" * 24, "enabled": True},
+        ]:
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                provider.plan({"id": "admin", "role": "owner"}, payload)
+
+
+if __name__ == "__main__":
+    unittest.main()
