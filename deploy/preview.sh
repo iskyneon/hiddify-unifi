@@ -63,6 +63,12 @@ if [[ "$MODE" == "--remove-readonly" ]]; then
     echo "Owned Hiddify preview not found; nothing removed" >&2
     exit 1
   fi
+  for component in "$UNIT" "$MAINTAIN" "$TIMER"; do
+    cmp -s "$PACKAGE/deploy/$component" "$SYSTEMD/$component" || {
+      echo "Systemd configuration changed; refusing to remove unfamiliar unit" >&2
+      exit 1
+    }
+  done
   systemctl disable --now "$TIMER" "$MAINTAIN" "$UNIT" 2>/dev/null || true
   PYTHONPATH="$PACKAGE/lib" python3 -m hiddify_unifi.panel_routes --remove
   rm -f "$SYSTEMD/$UNIT" "$SYSTEMD/$MAINTAIN" "$SYSTEMD/$TIMER"
@@ -116,6 +122,9 @@ for name in index.html styles.css app.js; do
   install -m 0644 "$SOURCE/web/$name" "$PUBLIC/$name"
 done
 install -m 0644 "$SOURCE/deploy/hiddify-unifi-nginx.conf" "$PACKAGE/deploy/"
+for component in "$UNIT" "$MAINTAIN" "$TIMER"; do
+  install -m 0644 "$SOURCE/deploy/$component" "$PACKAGE/deploy/$component"
+done
 install -m 0644 "$SOURCE/deploy/$UNIT" "$SYSTEMD/$UNIT"
 install -m 0644 "$SOURCE/deploy/$MAINTAIN" "$SYSTEMD/$MAINTAIN"
 install -m 0644 "$SOURCE/deploy/$TIMER" "$SYSTEMD/$TIMER"

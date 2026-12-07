@@ -88,6 +88,11 @@ def reconcile(config: Path = NGINX, template: Path = TEMPLATE,
         raise RouteError("Root privileges required for nginx configuration changes")
     if not dry_run and not _nginx_check():
         raise RouteError("Existing nginx configuration fails validation; no changes made")
+    if dry_run:
+        before = config.read_text(encoding="utf-8")
+        after = compose(before, template.read_text(encoding="utf-8"), remove)
+        return {"changed": False, "would_change": before != after,
+                "read_only_panel": not remove}
     # Shared advisory lock prevents racing AWG's independent maintain service.
     LOCK.parent.mkdir(parents=True, exist_ok=True)
     with LOCK.open("a") as lock:

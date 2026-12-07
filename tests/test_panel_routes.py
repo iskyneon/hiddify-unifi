@@ -56,6 +56,7 @@ class RouteComposerTests(unittest.TestCase):
         self.assertTrue(result["would_change"])
         self.assertFalse(result["changed"])
         self.assertEqual(self.nginx.read_text(), AWG)
+        self.assertFalse(self.lock.exists())
 
     def test_safe_nginx_compose_and_rollback_on_validation_failure(self):
         checks = iter([True, False])
