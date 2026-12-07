@@ -109,7 +109,15 @@ sudo ip -n hidunifi -6 route show table 2401 | grep 'unreachable default'
 
 # Simulate a core crash. The kernel removes the low-metric TUN route when
 # that interface disappears. Fail-closed fallback must remain in this table.
-sudo kill -9 "$CORE_PID"
+# The background PID may belong to sudo/ip-netns-exec wrapper, not the
+# actual Hiddify process. Kill all processes living in our owned test
+# namespace so the core itself cannot survive the simulated failure.
+mapfile -t CORE_NS_PIDS < <(sudo ip netns pids hidunifi)
+if (( ${#CORE_NS_PIDS[@]} == 0 )); then
+  echo "No live Core process inside the test namespace" >&2
+  exit 1
+fi
+sudo kill -9 "${CORE_NS_PIDS[@]}"
 wait "$CORE_PID" 2>/dev/null || true
 STOPPED=0
 for i in $(seq 1 32); do
