@@ -135,6 +135,36 @@ class PilotTests(unittest.TestCase):
         self.assertIsNone(self._journal())
         self._plan()
 
+    def test_read_only_reconciliation_reports_healthy_disabled_objects(self):
+        before = self.pilot.inspect(1)
+        self.assertEqual(before["state"], "not-provisioned")
+        self.assertFalse(before["changes_made"])
+        self.assertEqual(self.api.calls, [])
+        self._apply()
+        report = self.pilot.inspect(1)
+        self.assertEqual(report["state"], "ready-disabled")
+        self.assertEqual(report["native_profile"], "disabled-owned")
+        self.assertEqual(report["pbr"], "disabled-owned")
+        self.assertFalse(report["activation_supported"])
+        self.assertNotIn(key(1), json.dumps(report))
+        self.assertNotIn(PROFILE_ID, json.dumps(report))
+        self.assertNotIn(ROUTE_ID, json.dumps(report))
+
+    def test_read_only_reconciliation_detects_foreign_or_incomplete_resources(self):
+        self.api.items.append({
+            "_id": "e" * 24, "purpose": "vpn-client",
+            "wireguard_client_configuration_filename": "hiddify-unifi-1.conf",
+        })
+        self.assertEqual(self.pilot.inspect(1)["state"], "unowned-objects-present")
+        self.api.items.pop()
+        self.api.corrupt_pbr_kill_switch = True
+        with self.assertRaises(ProvisionError):
+            self._apply()
+        report = self.pilot.inspect(1)
+        self.assertEqual(report["state"], "manual-review")
+        self.assertEqual(report["pbr"], "unknown-or-conflicting")
+        self.assertFalse(report["changes_made"])
+
     def test_client_mac_target_is_explicit_and_normalized(self):
         result = self._plan(kind="CLIENT", value="AA:BB:CC:DD:EE:FF")
         self.assertEqual(result["target_type"], "CLIENT")
