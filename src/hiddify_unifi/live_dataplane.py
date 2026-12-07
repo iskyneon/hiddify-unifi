@@ -22,17 +22,15 @@ class LiveDataplaneError(ValueError):
     pass
 
 
-def choose_endpoint(parsed: dict) -> tuple[dict, str]:
+def choose_endpoint(parsed: dict, prefer: str = "ws") -> tuple[dict, str]:
+    if prefer not in {"ws", "xhttp", "http"}:
+        raise LiveDataplaneError("Unsupported live-test transport")
     candidates = select_candidates(parsed, max_nodes=6)
-    # WS has already been verified over real HTTPS and is a conservative
-    # baseline for the first WG->TUN->real-proxy test. Other transports
-    # are eligible once this vertical slice is validated.
-    order = {"ws": 0, "xhttp": 1, "http": 2, "tcp": 3}
-    ranked = sorted(candidates, key=lambda x: (order.get(x[1], 10), x[1]))
-    for config, transport in ranked:
-        if config["outbounds"][0].get("type") == "vless":
+    # Require the requested transport; never silently test a different one.
+    for config, transport in candidates:
+        if config["outbounds"][0].get("type") == "vless" and transport == prefer:
             return copy.deepcopy(config), transport
-    raise LiveDataplaneError("No compatible VLESS endpoint in live subscription")
+    raise LiveDataplaneError("Requested VLESS transport is not available")
 
 
 def pin_egress_hostname(config: dict, resolver=None) -> dict:
@@ -51,11 +49,12 @@ def pin_egress_hostname(config: dict, resolver=None) -> dict:
         raise LiveDataplaneError("Selected endpoint has no supported remote address")
     try:
         addr = ipaddress.ip_address(server)
+    except ValueError:
+        addr = None
+    if addr is not None:
         if addr.version == 4:
             return item
         raise LiveDataplaneError("IPv6 remote bootstrap is not supported in this test")
-    except ValueError:
-        pass
     if len(server) > 253:
         raise LiveDataplaneError("Invalid selected server hostname")
     try:
@@ -76,7 +75,7 @@ def prepare(core: str, target: str) -> str:
     url = subscription_from_environment()
     data = download_subscription(url)
     parsed = parse_config_with_core(data, core)
-    raw, transport = choose_endpoint(parsed)
+    raw, transport = choose_endpoint(parsed, os.environ.get("HIDDIFY_TRANSPORT", "ws"))
     result = pin_egress_hostname(raw)
     payload = config_bytes(result)
     atomic_write(Path(target), payload)

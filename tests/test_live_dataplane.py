@@ -20,9 +20,16 @@ class LiveDataplaneTests(unittest.TestCase):
             endpoint("Second WS", "ws", "ws.example.org"),
         ]}
         original = copy.deepcopy(items)
-        config, transport = choose_endpoint(items)
+        config, transport = choose_endpoint(items, "ws")
         self.assertEqual(transport, "ws")
         self.assertEqual(config["outbounds"][0]["tag"], "Second WS")
+        xhttp, xtransport = choose_endpoint(items, "xhttp")
+        self.assertEqual(xtransport, "xhttp")
+        self.assertEqual(xhttp["outbounds"][0]["tag"], "First XHTTP")
+        with self.assertRaises(LiveDataplaneError):
+            choose_endpoint(items, "http")
+        with self.assertRaises(LiveDataplaneError):
+            choose_endpoint(items, "direct")
         self.assertEqual(items, original)
 
     def test_pins_remote_ip_but_preserves_original_host(self):

@@ -18,9 +18,13 @@ concurrency:
 
 jobs:
   live-wg-tun:
-    name: Verify actual WG to Core TUN to remote VLESS HTTPS and UDP
+    name: VLESS ${{ matrix.transport }} through WG, TUN, DNS, crash guard
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        transport: ["ws", "xhttp", "http"]
     steps:
       - uses: actions/checkout@v5
       - name: Require existing private subscription secret
@@ -50,5 +54,6 @@ jobs:
         env:
           HIDDIFY_SUBSCRIPTION_URL: ${{ secrets.HIDDIFY_SUBSCRIPTION_URL }}
           HIDDIFY_CORE_BIN: "${{ runner.temp }}/core/bin/hiddify-core"
+          HIDDIFY_TRANSPORT: ${{ matrix.transport }}
         run: |
           bash scripts/test_live_wg_tun.sh
