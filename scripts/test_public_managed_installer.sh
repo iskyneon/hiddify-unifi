@@ -14,7 +14,7 @@ umask 077
   exit 2
 }
 [[ "${PRODUCT_TAG:-}" =~ ^v[0-9][0-9A-Za-z._-]*$ ]] || {
-  echo "PRODUCT_TAG must identify the published development version" >&2
+  echo "PRODUCT_TAG must identify the published product version" >&2
   exit 2
 }
 for program in curl sha256sum python3 sudo wg; do
@@ -164,11 +164,22 @@ def subscription_hashes(root):
     return result
 
 
+def beta_data_hashes(root):
+    result = {}
+    for name in ('settings.json', 'telemetry.sqlite3'):
+        path = root / name
+        require(path.is_file() and not path.is_symlink(), 'missing_beta_data')
+        require(path.stat().st_mode & 0o777 == 0o600, 'beta_data_permissions')
+        result[name] = digest(path.read_bytes())
+    return result
+
+
 def create(root, snapshot):
     from hiddify_unifi.connections import OWNER, bundle, read_record, write_record
     from hiddify_unifi.endpoint import new_identity, render
     from hiddify_unifi.engine import config_bytes
     from hiddify_unifi.subscriptions import SubscriptionStore, atomic_write, endpoints_from_config
+    from hiddify_unifi import settings, telemetry
 
     require(not snapshot.exists(), 'snapshot_already_exists')
     require(not any((root / 'managed').iterdir()), 'nonempty_managed_before_fixture')
@@ -182,7 +193,10 @@ def create(root, snapshot):
     entries = endpoints_from_config(parsed)
     store = SubscriptionStore(root, fetcher=lambda _: source,
                               parser=lambda _: copy.deepcopy(entries))
-    store.add('public-smoke', 'https://example.invalid/public-managed-smoke')
+    store.add('public-smoke', 'https://example.invalid/public-managed-smoke', 'Saved Beta subscription name')
+    saved_settings = settings.snapshot(root)
+    settings.update(root, {**saved_settings['settings'], 'failure_threshold': 4, 'failover_cooldown': 90}, saved_settings['revision'])
+    telemetry.event(root, None, 'diagnostics', 'Public installation fixture created')
     prepared = render(parsed, entries[0]['id'], 1, new_identity(1))
     legacy = json.loads(prepared['config'])
     del legacy['dns']
@@ -219,6 +233,7 @@ def create(root, snapshot):
         'generation': record['generation'], 'files': record['files'],
         'new_core_sha256': digest(prepared['config']),
         'subscriptions': subscription_hashes(root),
+        'beta_data': beta_data_hashes(root),
     }
     atomic_write(snapshot, (json.dumps(expected, sort_keys=True) + '\n').encode())
     print('PASS: disabled owned dev.1 fixture prepared with real keys and saved subscription; no native profile created')
@@ -260,6 +275,7 @@ def verify(root, expected):
     require(core_hash != expected['files']['core.json'], 'core_not_changed')
     require(record['files']['core.json'] == core_hash, 'core_record_digest')
     require(subscription_hashes(root) == expected['subscriptions'], 'subscription_changed')
+    require(beta_data_hashes(root) == expected['beta_data'], 'beta_data_changed')
     return directory
 
 
@@ -272,8 +288,9 @@ def main():
     expected = load_expected(snapshot)
     if action == 'persistent':
         require(subscription_hashes(root) == expected['subscriptions'], 'removed_subscription_data')
+        require(beta_data_hashes(root) == expected['beta_data'], 'removed_beta_data')
         require(not any((root / 'managed').iterdir()), 'remaining_fixture_after_remove')
-        print('PASS: removal preserved exact saved subscription files and left no synthetic connections')
+        print('PASS: removal preserved subscriptions, Beta settings and Events, and left no synthetic connections')
         return
     directory = verify(root, expected)
     record_hash = digest((directory / 'connection.json').read_bytes())
@@ -282,7 +299,7 @@ def main():
 
         expected['verified_record_sha256'] = record_hash
         atomic_write(snapshot, (json.dumps(expected, sort_keys=True) + '\n').encode())
-        print('PASS: public upgrade migrated the legacy Core configuration and preserved keys, native configuration, IDs, selection and subscription bytes')
+        print('PASS: public upgrade migrated the legacy Core config and preserved keys, native identity, subscription name/content, Beta settings and Events')
     elif action == 'remove-fixture':
         require(record_hash == expected.get('verified_record_sha256'), 'changed_fixture_before_cleanup')
         # Delete exactly the verified synthetic bundle, never an unknown slot.
