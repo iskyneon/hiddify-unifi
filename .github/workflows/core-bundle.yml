@@ -7,6 +7,8 @@ on:
     paths:
       - ".github/workflows/core-bundle.yml"
       - "scripts/package_core.sh"
+      - "src/hiddify_unifi/engine.py"
+      - "src/hiddify_unifi/subscriptions.py"
 
 permissions:
   contents: read
@@ -53,4 +55,21 @@ jobs:
           SUB
           ./bin/hiddify-core parse "$RUNNER_TEMP/test-subscription.txt" > "$RUNNER_TEMP/parsed.json"
           python3 -c "import json,os; cfg=json.load(open(os.path.join(os.environ['RUNNER_TEMP'],'parsed.json'))); assert any(x.get('type')=='vless' for x in cfg.get('outbounds',[])); print('VLESS/WS parsing verified')"
+          PYTHONPATH="$GITHUB_WORKSPACE/src" python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          from hiddify_unifi.engine import render_core_config, config_bytes
+          from hiddify_unifi.subscriptions import endpoints_from_config
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          parsed = json.loads((tmp / "parsed.json").read_text())
+          endpoint = next(x for x in endpoints_from_config(parsed) if x["protocol"] == "vless")
+          rendered = render_core_config(parsed, endpoint["id"], 1)
+          assert rendered["route"]["final"] == endpoint["name"]
+          assert rendered["inbounds"][0]["auto_redirect"] is False
+          assert rendered["inbounds"][0]["auto_route"] is False
+          (tmp / "isolated-tun.json").write_bytes(config_bytes(rendered))
+          print("Offline single-proxy TUN config rendered")
+          PY
+          ./bin/hiddify-core parse "$RUNNER_TEMP/isolated-tun.json" > "$RUNNER_TEMP/validated-tun.json"
+          python3 -c "import json,os; x=json.load(open(os.path.join(os.environ['RUNNER_TEMP'],'validated-tun.json'))); assert x['inbounds'][0]['type']=='tun'; print('Hiddify Core accepted isolated TUN configuration')"
 
