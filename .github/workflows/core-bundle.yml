@@ -10,6 +10,7 @@ on:
       - "src/hiddify_unifi/engine.py"
       - "src/hiddify_unifi/subscriptions.py"
       - "scripts/test_wg_tun.sh"
+      - "src/hiddify_unifi/live_test.py"
 
 permissions:
   contents: read
@@ -83,6 +84,38 @@ jobs:
           parsed = parse_config_with_core(config, "./bin/hiddify-core")
           assert any(x.get("type") == "vless" for x in parsed["outbounds"])
           print("Hiddify Core accepted isolated VLESS outbound; TUN runtime not yet verified")
+          PY
+          PYTHONPATH="$GITHUB_WORKSPACE/src" python3 - <<'PY'
+          import json, os, subprocess, tempfile
+          from pathlib import Path
+          from hiddify_unifi.engine import render_core_config, config_bytes
+          from hiddify_unifi.live_test import local_proxy_config, _free_local_port, _wait_for_local_listener
+          from hiddify_unifi.subscriptions import endpoints_from_config
+          temp = Path(os.environ["RUNNER_TEMP"])
+          parsed = json.loads((temp / "parsed.json").read_text())
+          candidate = next(x for x in endpoints_from_config(parsed) if x["protocol"] == "vless")
+          tun = render_core_config(parsed, candidate["id"], 1)
+          port = _free_local_port()
+          with tempfile.TemporaryDirectory() as work:
+              path = Path(work) / "proxy.json"
+              path.write_bytes(config_bytes(local_proxy_config(tun, port)))
+              path.chmod(0o600)
+              proc = subprocess.Popen(
+                  ["./bin/hiddify-core", "srun", "-c", str(path)],
+                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+              )
+              try:
+                  assert _wait_for_local_listener(proc, port, timeout=5.0), "Local SOCKS5 listener did not start"
+                  print("Hiddify Core ARM64 loopback SOCKS5/HTTP mixed listener verified")
+              finally:
+                  if proc.poll() is None:
+                      proc.terminate()
+                  try:
+                      proc.wait(timeout=3)
+                  except subprocess.TimeoutExpired:
+                      proc.kill()
+                      proc.wait(timeout=3)
           PY
 
 
