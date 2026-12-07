@@ -86,6 +86,7 @@ class RouteComposerTests(unittest.TestCase):
         self.assertNotIn("HIDDIFY_SUBSCRIPTION_URL", TEMPLATE)
         self.assertNotIn("PrivateKey", TEMPLATE)
         self.assertIn("include /usr/share/unifi-core/http/auth.conf;", TEMPLATE)
+        self.assertNotIn("cors.conf", TEMPLATE)
         self.assertIn("unix:/run/hiddify-unifi-panel/admin.sock:", TEMPLATE)
 
 
