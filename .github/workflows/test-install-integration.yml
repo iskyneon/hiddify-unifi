@@ -1,0 +1,81 @@
+name: Test Client Installer Integration (ARM64 simulated UniFi)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - install.sh
+      - deploy/test-client.sh
+      - deploy/preview.sh
+      - deploy/hiddify-unifi-client.service
+      - deploy/hiddify-unifi-panel.service
+      - .github/workflows/test-install-integration.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: Install Core + UI then uninstall on disposable ARM64 UniFi mock
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v5
+      - name: Create simulated UniFi paths and fake service manager
+        run: |
+          set -Eeuo pipefail
+          sudo groupadd -f nginx
+          sudo mkdir -p /data/unifi-core/config/http /usr/share/unifi-core/http \
+            /usr/lib/unifi/webapps/ROOT/app-unifi
+          cat > "$RUNNER_TEMP/unifi-nginx.conf" <<'EOT'
+          # Simulated UniFi shared nginx location include
+          # AWG-NATIVE-BEGIN
+          location /proxy/network/awg-native/ { proxy_pass http://unix:/run/awg-native/api.sock:/; }
+          # AWG-NATIVE-END
+          EOT
+          sudo cp "$RUNNER_TEMP/unifi-nginx.conf" \
+            /data/unifi-core/config/http/shared-runnable-network.conf
+          for name in auth security proxy; do
+            echo '# mock UniFi include' | sudo tee "/usr/share/unifi-core/http/$name.conf" >/dev/null
+          done
+          mkdir -p "$RUNNER_TEMP/fake-bin"
+          cat > "$RUNNER_TEMP/fake-bin/systemctl" <<'SH'
+          #!/bin/sh
+          case "$1" in
+            is-enabled) exit 1 ;;
+            *) exit 0 ;;
+          esac
+          SH
+          cat > "$RUNNER_TEMP/fake-bin/nginx" <<'SH'
+          #!/bin/sh
+          [ "$1" = "-t" ] || exit 1
+          exit 0
+          SH
+          chmod 755 "$RUNNER_TEMP/fake-bin/systemctl" "$RUNNER_TEMP/fake-bin/nginx"
+          echo "MOCK_PATH=$RUNNER_TEMP/fake-bin:$PATH" >> "$GITHUB_ENV"
+      - name: Real one-command Core and web install
+        run: |
+          set -Eeuo pipefail
+          sudo env PATH="$MOCK_PATH" bash install.sh --install-test
+          sudo test -x /data/hiddify-native/bin/hiddify-core
+          sudo test -f /usr/share/hiddify-unifi-panel/index.html
+          sudo test -f /etc/systemd/system/hiddify-unifi-client.service
+          sudo test -f /etc/systemd/system/hiddify-unifi-panel.service
+          sudo grep -q '^# HIDDIFY-NATIVE-BEGIN' \
+            /data/unifi-core/config/http/shared-runnable-network.conf
+          sudo grep -q '^# AWG-NATIVE-BEGIN' \
+            /data/unifi-core/config/http/shared-runnable-network.conf
+          sudo /data/hiddify-native/bin/hiddify-core version >/dev/null
+          echo "PASS: actual official Core + web assets installed on ARM64 mock"
+      - name: Test one-command removal and exact AWG nginx preservation
+        run: |
+          set -Eeuo pipefail
+          sudo env PATH="$MOCK_PATH" bash install.sh --remove-test
+          test ! -f /etc/systemd/system/hiddify-unifi-client.service
+          test ! -f /etc/systemd/system/hiddify-unifi-panel.service
+          test ! -f /data/hiddify-native/bin/hiddify-core
+          cmp "$RUNNER_TEMP/unifi-nginx.conf" \
+            /data/unifi-core/config/http/shared-runnable-network.conf
+          test -d /data/hiddify-native
+          echo "PASS: uninstall preserved the original AWG nginx block exactly"
