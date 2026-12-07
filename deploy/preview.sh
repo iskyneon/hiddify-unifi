@@ -161,6 +161,11 @@ import sys
 from hiddify_unifi.panel_routes import remove_legacy_ui
 remove_legacy_ui(*map(Path, sys.argv[1:]))
 PY
+  # Native UI removal has already deleted its owned cache-loader.js. Remove
+  # the remaining directory only when empty; preserve any unrelated files.
+  if [[ -d "$PUBLIC" && ! -L "$PUBLIC" ]]; then
+    rmdir -- "$PUBLIC" 2>/dev/null || true
+  fi
   rm -f "$SYSTEMD/$UNIT" "$SYSTEMD/$MAINTAIN" "$SYSTEMD/$TIMER"
   systemctl daemon-reload
   # Persisted subscriptions and all AWG files are intentionally preserved.
