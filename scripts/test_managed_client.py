@@ -25,6 +25,14 @@ class LocalService:
     def __call__(self, *argv, timeout=18):
         if argv[:3] == ("systemctl", "is-active", "--quiet"):
             return SimpleNamespace(returncode=0 if self.proc and self.proc.poll() is None else 3)
+        if argv[:2] == ("systemctl", "reset-failed"):
+            return SimpleNamespace(returncode=0)
+        if argv[:2] == ("systemctl", "show"):
+            running = bool(self.proc and self.proc.poll() is None)
+            state = "active" if running else "inactive"
+            return SimpleNamespace(returncode=0, stdout=(
+                "ActiveState=" + state + "\nResult=success\nExecMainStatus=0\n"
+            ).encode())
         if argv[:2] == ("systemctl", "start"):
             self.proc = subprocess.Popen(
                 [self.binary, "srun", "-c", str(self.config)],
