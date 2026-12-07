@@ -26,7 +26,9 @@ def summarize_clients(clients: object, max_clients: int = MAX_NATIVE_CLIENTS) ->
         raise NativeInventoryError("Invalid profile capacity")
     loopback_ports: set[int] = set()
     for client in clients:
-        peers = client.get("remotePeers") or []
+        peers = client.get("remotePeers")
+        if peers is None:
+            peers = []
         if not isinstance(peers, list):
             raise NativeInventoryError("Invalid peer list in UniFi response")
         for peer in peers:
