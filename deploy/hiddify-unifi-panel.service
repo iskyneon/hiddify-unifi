@@ -1,5 +1,5 @@
 [Unit]
-Description=Hiddify UniFi experimental read-only administration panel
+Description=Hiddify UniFi experimental functional test-client web panel
 After=network-online.target nginx.service unifi.service
 Wants=network-online.target
 
@@ -23,7 +23,7 @@ ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-ReadWritePaths=/run/hiddify-unifi-panel
+ReadWritePaths=/run/hiddify-unifi-panel /data/hiddify-native
 MemoryMax=128M
 
 [Install]

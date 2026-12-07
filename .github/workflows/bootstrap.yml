@@ -29,6 +29,19 @@ jobs:
         run: |
           set -Eeuo pipefail
           bash install.sh --check
+      - name: Validate experimental client shell and service unit
+        run: |
+          bash -n deploy/test-client.sh
+          grep -q '^CapabilityBoundingSet=
+        run: |
+          set -Eeuo pipefail
+          test ! -e /opt/hiddify-unifi
+          test ! -e /usr/share/hiddify-unifi-panel
+          test ! -e /etc/systemd/system/hiddify-unifi-panel.service
+          echo "PASS: bootstrap --check made no panel installation changes"
+ deploy/hiddify-unifi-client.service
+          grep -q 'hiddify-core srun' deploy/hiddify-unifi-client.service
+          grep -q '^ReadWritePaths=.*hiddify-native' deploy/hiddify-unifi-panel.service
       - name: Confirm bootstrap does not install a gateway panel
         run: |
           set -Eeuo pipefail

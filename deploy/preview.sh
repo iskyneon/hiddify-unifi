@@ -162,6 +162,7 @@ rollback() {
 trap 'rollback "$?"' EXIT
 INSTALLED=1
 
+install -d -m 0700 /data/hiddify-native
 install -d -m 0755 "$PACKAGE/lib/hiddify_unifi" "$PACKAGE/deploy" "$PUBLIC"
 for source in "$SOURCE"/src/hiddify_unifi/*.py; do
   install -m 0644 "$source" "$PACKAGE/lib/hiddify_unifi/"

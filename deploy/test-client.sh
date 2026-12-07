@@ -81,6 +81,7 @@ for tool in curl sha256sum tar find install systemctl python3; do
 done
 [[ -f "$SOURCE/deploy/$SERVICE" ]] || { echo "Missing owned client unit" >&2; exit 1; }
 if [[ -e "$BIN" || -e "$MARKER" || -e "$UNIT" ||
+      -e "$STATE/bin/libcronet.so" ||
       -e /opt/hiddify-unifi/deploy/preview.sh ]]; then
   echo "Existing Hiddify test or preview installation detected; refusing overwrite" >&2
   exit 1
@@ -150,9 +151,10 @@ PY
 install -m 0644 "$SOURCE/deploy/$SERVICE" "$UNIT"
 systemctl daemon-reload
 # The Core remains STOPPED until the administrator presses Connect in the UI.
-systemctl is-enabled "$SERVICE" >/dev/null 2>&1 && {
-  echo "Unexpected enabled Core service detected" >&2; exit 1;
-} || true
+if systemctl is-enabled "$SERVICE" >/dev/null 2>&1; then
+  echo "Unexpected enabled Core service detected" >&2
+  exit 1
+fi
 
 bash "$SOURCE/deploy/preview.sh" --install-readonly
 PANEL_INSTALLED=1
