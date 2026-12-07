@@ -835,7 +835,7 @@ const HiddifyPolicies=(()=>{
   $("editor-add-subscription").addEventListener("click",()=>tab("subscriptions"));
   $("connection-form").addEventListener("submit",save);$("connection-name").addEventListener("input",()=>{if(form)form.nameEdited=true;controls()});
   $("connection-subscription").addEventListener("change",()=>{if(form){form.candidate_ids=[];form.poolAll=true}loadEndpoints($("connection-subscription").value)});
-  $("connection-endpoint").addEventListener("change",()=>{const endpoint=endpoints.find(item=>item.id===$("connection-endpoint").value);if(form&&!form.nameEdited&&endpoint)$("connection-name").value=endpoint.name.slice(0,64);controls()});
+  $("connection-endpoint").addEventListener("change",()=>{const endpoint=endpoints.find(item=>item.id===$("connection-endpoint").value);if(form&&!form.nameEdited&&endpoint)$("connection-name").value=Array.from(endpoint.name).slice(0,64).join("");controls()});
   $("connection-enabled").addEventListener("change",controls);$("connection-mode").addEventListener("change",()=>{if(form)form.selection_mode=$("connection-mode").value;controls()});
   $("connection-pool-all").addEventListener("change",()=>{if(form){form.poolAll=$("connection-pool-all").checked;form.candidate_ids=form.poolAll?[]:endpoints.filter(compatibleEndpoint).map(item=>item.id)}controls()});
   $("delete-cancel").addEventListener("click",()=>{deletion=null;renderDelete()});$("delete-confirm").addEventListener("click",remove);

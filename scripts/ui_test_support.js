@@ -382,6 +382,13 @@ async function behaviorSuite(name,makeUI){
     await ui.change("Connection name","My custom name");await ui.change("Server","ws");assert.equal(ui.field("Connection name").value,"My custom name");
     await ui.click("Create connection");assert.equal(mutations(ui).at(-1).body.name,"My custom name");
   });
+  await test("autofill preserves an emoji at the 64-character boundary through submission",async ui=>{
+    const expected="A".repeat(63)+"🚀";ui.api.servers.demo[0].name=expected+" trailing text";
+    await ui.click("Add connection");await ui.change("Subscription","demo");await ui.change("Server","ws");
+    assert.equal(ui.field("Connection name").value,expected);assert.equal(Array.from(ui.field("Connection name").value).length,64);
+    await ui.click("Create connection");const submitted=mutations(ui).at(-1).body.name;
+    assert.equal(submitted,expected);assert.equal(Buffer.from(submitted,"utf8").toString("utf8"),submitted,"submitted Unicode must survive UTF-8 encoding");
+  });
   await test("automatic selection requires a name and a real compatible pool",async ui=>{
     ui.api.servers.demo.push({id:"unsupported",name:"Unsupported endpoint",protocol:"other",compatible:false,reason:"Unsupported protocol"});
     await ui.click("Add connection");await ui.change("Subscription","demo");await ui.change("Server selection","automatic");assert.equal(ui.button("Create connection").disabled,true);

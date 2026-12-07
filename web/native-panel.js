@@ -609,7 +609,7 @@ function Panel(){
  }
  function close(){endpointSeq.current++;endpointRead.current?.abort();setForm(null);setEndpointBusy(false)}
  function edit(key,value){setForm(current=>({...current,[key]:value,...(key==="name"?{nameEdited:true}:{})}));setError("")}
- function chooseServer(value){const endpoint=endpoints.find(item=>item.id===value);setForm(current=>({...current,endpoint_id:value,...(!current.nameEdited&&endpoint?{name:endpoint.name.slice(0,64)}:{})}));setError("")}
+ function chooseServer(value){const endpoint=endpoints.find(item=>item.id===value);setForm(current=>({...current,endpoint_id:value,...(!current.nameEdited&&endpoint?{name:Array.from(endpoint.name).slice(0,64).join("")}:{})}));setError("")}
  function chooseSubscription(value){setForm(current=>({...current,alias:value,endpoint_id:"",candidate_ids:[],poolAll:true}));loadEndpoints(value)}
  function changeConnectionPool(id,checked){setForm(current=>{const list=current.poolAll?endpoints.filter(compatibleEndpoint).map(item=>item.id):current.candidate_ids;return {...current,poolAll:false,candidate_ids:checked?[...new Set([...list,id])]:list.filter(value=>value!==id)}})}
  async function save(){
