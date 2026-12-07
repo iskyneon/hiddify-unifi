@@ -39,7 +39,9 @@ Actual protocol and hardware support must be verified; this is a roadmap.
 | Local WireGuard bridge configuration staging | Implemented; no host listener |
 | Namespace-only ingress route guard | Linux namespace integration tested |
 | Official ARM64 Hiddify Core test bundle | GitHub Actions, verified on Linux ARM64; UniFi untested |
-| Native PBR / encrypted dataplane | Not implemented |
+| Kernel WG -> Core TUN local dataplane | Verified on isolated Linux ARM64 CI; test harness only |
+| VLESS WS + XHTTP profile parsing | Verified on Linux ARM64 |
+| Remote proxy egress / native UniFi PBR | Not implemented |
 | UniFi Network settings panel | Not implemented |
 | Installer / release | Not implemented |
 

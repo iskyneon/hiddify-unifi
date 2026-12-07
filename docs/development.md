@@ -99,6 +99,24 @@ The official linux-arm64 release contains a standalone hiddify-core executable.
 Its companion libcronet.so, when present, is preserved beside the executable.
 Runtime library requirements still need target hardware verification.
 
+## Linux-only dataplane integration tests
+
+Three independent CI paths are available:
+
+- `route-guard.yml`: real namespace route policy, IPv4/IPv6 fallbacks,
+  and an injected dummy egress interface to detect unintended bypasses.
+- `bridge-smoke.yml`: kernel WireGuard handshake from a simulated native
+  UniFi client to a kernel WG interface moved into the `hidunifi` namespace.
+- `core-bundle.yml`: official ARM64 Core v6.0.0 download/verification,
+  VLESS WebSocket + XHTTP parsing, live TUN startup, and
+  `scripts/test_wg_tun.sh` (test-only WG client packets delivered into
+  the Core TUN). Test addresses are synthetic.
+
+The test harness temporarily adds a route to the Core TUN *inside the test
+namespace* and confirms its packet counters increase. It does **not** prove
+remote VPN server access, DNS correctness or full TCP/UDP proxy traversal.
+No installation or host WAN modification is performed on a UniFi gateway.
+
 ## Next engineering milestones
 
 1. Verify core binary and required libraries on a disposable UDM Pro environment.

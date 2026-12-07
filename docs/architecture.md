@@ -39,8 +39,10 @@ firewall and routing policies.
 
 - A safe host-to-namespace egress with explicit outbound-only NAT and firewall
   rules. Without it, the Hiddify Core cannot reach remote proxy servers.
-- Actual kernel WireGuard bridge creation with host UDP listener restrictions.
-  Standard wg configuration does not bind ListenPort to a chosen local IP.
+- Actual kernel WireGuard bridge *deployment* with host UDP listener restrictions.
+  The kernel handshake and local WG-to-Core TUN packet delivery are verified
+  on disposable GitHub runners, not yet on UniFi hardware. Standard wg
+  configuration does not bind ListenPort to a chosen local IP.
 - Engine lifecycle supervision, health checks, atomically switched tunnel
   routing, DNS bootstrap policy and blocking of IPv6 where unsupported.
 - Native UniFi profile creation and ownership identity reconciliation.

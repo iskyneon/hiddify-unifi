@@ -106,4 +106,4 @@ fi
 echo "WG-to-TUN packet forwarding confirmed: $BEFORE -> $AFTER packets"
 sudo ip -n hidunifi -4 route show table 2401 | grep 'blackhole default'
 sudo ip -n hidunifi -6 route show table 2401 | grep 'unreachable default'
-echo "WG -> isolated Hiddify Core TUN verified (no remote proxy connection attempted)"
+echo "WG -> isolated Hiddify Core TUN verified; remote proxy connectivity NOT tested"
