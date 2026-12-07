@@ -8,6 +8,8 @@ on:
       - "scripts/test_managed_wireguard.py"
       - "scripts/test_policy_dataplane.sh"
       - "scripts/test_policy_route_listener.py"
+      - "scripts/test_candidate_probes.py"
+      - "scripts/test_beta_browser.js"
       - "src/hiddify_unifi/endpoint.py"
       - "src/hiddify_unifi/connection_runtime.py"
       - "src/hiddify_unifi/connections.py"
@@ -79,14 +81,55 @@ jobs:
           sudo --preserve-env=HIDDIFY_SUBSCRIPTION_URL,HIDDIFY_TRANSPORT,HIDDIFY_DISPOSABLE_CI,GITHUB_ACTIONS,GITHUB_WORKSPACE,RUNNER_TEMP \
             env PYTHONPATH="$GITHUB_WORKSPACE/src" bash scripts/test_policy_dataplane.sh
 
+  candidates:
+    name: Measure real candidates and verify isolated probe cleanup
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check real HTTPS probes with the exact bundled Core
+        env:
+          HIDDIFY_SUBSCRIPTION_URL: ${{ secrets.HIDDIFY_SUBSCRIPTION_URL }}
+          HIDDIFY_DISPOSABLE_CI: "1"
+        run: |
+          set -Eeuo pipefail
+          test -n "$HIDDIFY_SUBSCRIPTION_URL"
+          chmod +x src/bin/hiddify-core
+          PYTHONPATH=src python3 scripts/test_candidate_probes.py
+
+  browser:
+    name: Render both Beta interfaces in Chromium
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Install pinned browser test dependencies
+        run: |
+          npm install --prefix "$RUNNER_TEMP/ui-runtime" --no-audit --no-fund react@18.3.1 react-dom@18.3.1 playwright@1.56.1
+          node "$RUNNER_TEMP/ui-runtime/node_modules/playwright/cli.js" install --with-deps chromium
+      - name: Render exact shipped assets against public synthetic fixtures
+        run: |
+          NODE_PATH="$RUNNER_TEMP/ui-runtime/node_modules" UI_SCREENSHOT_DIR="$RUNNER_TEMP/beta-ui-screenshots" \
+            node scripts/test_beta_browser.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hiddify-unifi-beta-ui-${{ github.sha }}
+          path: ${{ runner.temp }}/beta-ui-screenshots/*.png
+          if-no-files-found: warn
+          retention-days: 14
+
   package:
-    name: Build reviewable development installer after real packet proof
-    needs: [endpoint, listener]
+    name: Build the Beta installer after real packet and candidate proof
+    needs: [endpoint, listener, candidates, browser]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
-      - name: Validate application and build the complete development package
+      - name: Validate application and build the complete Beta package
         run: |
           set -Eeuo pipefail
           PYTHONPATH=src python3 -m unittest discover -s tests -q
@@ -97,9 +140,9 @@ jobs:
           for script in deploy/*.sh; do bash -n "$script"; done
           python3 src/build.py
           cd dist
-          sha256sum -c hiddify-unifi-v0.1.0-alpha.6-dev.3.sha256
+          sha256sum -c hiddify-unifi-v0.3.1b.sha256
           cd ..
-          sh dist/hiddify-unifi-v0.1.0-alpha.6-dev.3.run --extract "$RUNNER_TEMP/managed-product"
+          sh dist/hiddify-unifi-v0.3.1b.run --extract "$RUNNER_TEMP/managed-product"
           test -x "$RUNNER_TEMP/managed-product/package/src/bin/hiddify-core"
           test -f "$RUNNER_TEMP/managed-product/package/deploy/hiddify-unifi-connections.service"
           test -f "$RUNNER_TEMP/managed-product/package/src/hiddify_unifi/connections.py"
@@ -108,7 +151,7 @@ jobs:
         with:
           name: hiddify-unifi-managed-development-${{ github.sha }}
           path: |
-            dist/hiddify-unifi-v0.1.0-alpha.6-dev.3.run
-            dist/hiddify-unifi-v0.1.0-alpha.6-dev.3.sha256
+            dist/hiddify-unifi-v0.3.1b.run
+            dist/hiddify-unifi-v0.3.1b.sha256
           if-no-files-found: error
           retention-days: 14

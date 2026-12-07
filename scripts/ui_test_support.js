@@ -7,11 +7,11 @@ const settle=async()=>{for(let turn=0;turn<8;turn++)await new Promise(resolve=>s
 function connection(patch={}){
   return {slot:1,connection_id:CONNECTION_ID,name:"Home VPN",alias:"demo",endpoint_id:"ws",endpoint_name:"West WS",protocol:"vless",
     network_id:"native-1",enabled:false,state:"disabled",message:"",public_ip:null,latency_ms:null,
-    native_verified:true,native_enabled:false,health_checked:false,policies:[],...patch};
+    native_verified:true,native_enabled:false,health_checked:false,policies:[],selection_mode:"manual",candidate_ids:[],...patch};
 }
 function fixture(patch={}){
-  return {version:"0.1.0-alpha.6-dev.3",site:"default",mode:"native-connections",activation_supported:true,network_api_available:true,
-    subscriptions:[{alias:"demo",count:2},{alias:"backup",count:1}],connections:[],native_ui:{state:"current"},...patch};
+  return {version:"0.3.1b",site:"default",mode:"native-connections",activation_supported:true,network_api_available:true,
+    subscriptions:[{alias:"demo",name:"Demo",count:2,revision:"demo-1",used_by:[]},{alias:"backup",name:"Backup",count:1,revision:"backup-1",used_by:[]}],connections:[],native_ui:{state:"current"},...patch};
 }
 function memoryStorage(){
   const values=new Map();return {values,getItem:key=>values.has(key)?values.get(key):null,setItem:(key,value)=>values.set(key,String(value)),removeItem:key=>values.delete(key)};
@@ -32,10 +32,12 @@ function timers(){
 }
 function fakeAPI(state=fixture()){
   const calls=[],holds=[],failures=new Map();
-  const servers={demo:[{id:"ws",name:"West WS",protocol:"vless"},{id:"xhttp",name:"East XHTTP",protocol:"vless"}],backup:[{id:"backup-server",name:"Backup server",protocol:"trojan"}]};
+  const servers={demo:[{id:"ws",name:"West WS",protocol:"vless",compatible:true},{id:"xhttp",name:"East XHTTP",protocol:"vless",compatible:true}],backup:[{id:"backup-server",name:"Backup server",protocol:"trojan",compatible:true}]};
   const nativeRoutes=state.policy_routes||state.connections.flatMap(row=>(row.policies||[]).map(policy=>policyRoute({_id:policy.id,description:policy.name,network_id:row.network_id,enabled:policy.enabled,kill_switch_enabled:policy.kill_switch_enabled})));
   const nativeNetworks=state.policy_networks||state.connections.filter(row=>row.network_id).map(row=>({_id:row.network_id,name:row.name,enabled:row.enabled,purpose:"vpn-client"}));
   const api={state,calls,failures,servers,routes:copy(nativeRoutes),networks:copy(nativeNetworks),nativeWriteFailures:new Map(),nativeToken:"ui-test-csrf",panelToken:"ui-test-csrf",
+    events:state.test_events||[],history:state.test_history||null,diagnosticJob:state.test_diagnostic_job||null,
+    settings:{version:"0.3.1b",channel:"Beta",core_version:"test-core",revision:"settings-1",settings:{health_url:"https://1.1.1.1/cdn-cgi/trace",health_interval:10,health_timeout:8,failure_threshold:3,failover_cooldown:60,candidate_concurrency:2}},
     holdNext(path){let release;const promise=new Promise(resolve=>{release=resolve});const held={path,promise,release,signal:null};holds.push(held);return held},
     async fetch(url,options={}){
       const routesMatch=/^\/proxy\/network\/v2\/api\/site\/([^/]+)\/trafficroutes(?:\/([^/]+))?$/.exec(url);
@@ -73,14 +75,34 @@ function fakeAPI(state=fixture()){
       else if(networksMatch)body={data:copy(api.networks)};
       else if(path==="state")body=captured;
       else if(path==="endpoints")body={endpoints:servers[payload.alias]||[]};
+      else if(path==="settings/get")body=api.settings;
+      else if(path==="settings/update"){
+        if(payload.revision!==api.settings.revision){failure="Settings changed. Reload settings before saving.";body={error:failure}}
+        else{api.settings={...api.settings,revision:api.settings.revision+"x",settings:copy(payload.settings)};body=api.settings}
+      }else if(path==="events/list")body={events:api.events,updated:1800000000};
+      else if(path==="history")body=api.history||{start:1800000000-payload.hours*3600,end:1800000000,updated:1800000000,connections:api.state.connections.map(row=>({connection_id:row.connection_id,slot:row.slot,name:row.name,segments:[],availability:null,observed_seconds:0}))};
+      else if(path==="diagnostics/status"){
+        if(payload.job_id&&payload.job_id!==api.diagnosticJob?.job_id){failure="This check was replaced; reopen Diagnostics to see the current job";body={error:failure}}
+        else body=api.diagnosticJob;
+      }
+      else if(path==="diagnostics/start"){
+        const selected=servers[payload.alias].filter(endpoint=>endpoint.compatible!==false&&(!payload.candidate_ids.length||payload.candidate_ids.includes(endpoint.id)));
+        api.diagnosticJob={job_id:"job-1",alias:payload.alias,candidate_ids:payload.candidate_ids,state:"queued",created_at:1800000000,results:selected.map(endpoint=>({...endpoint,endpoint_id:endpoint.id,state:"queued",healthy:false,success_count:0,sample_count:0,requested_samples:3,latency_ms:null,error_code:""})),ranked:[],error_code:""};body=api.diagnosticJob;
+      }else if(path==="diagnostics/cancel"){assert.equal(payload.job_id,api.diagnosticJob.job_id);api.diagnosticJob={...api.diagnosticJob,state:"cancelling",cancel_requested:true};body=api.diagnosticJob}
       else if(path==="subscription/add"){
         servers[payload.alias]=servers.demo;
-        api.state.subscriptions.push({alias:payload.alias,count:2});body={alias:payload.alias,count:2};
+        api.state.subscriptions.push({alias:payload.alias,name:payload.name,count:2,revision:payload.alias+"-1",used_by:[]});body={alias:payload.alias,count:2};
       }else if(path==="subscription/refresh")body={alias:payload.alias,count:servers[payload.alias]?.length||0};
+      else if(path==="subscription/update"||path==="subscription/delete"){
+        const selected=api.state.subscriptions.find(item=>item.alias===payload.alias);
+        if(!selected||selected.revision!==payload.revision){failure="Subscription changed. Refresh before retrying.";body={error:failure}}
+        else if(path==="subscription/delete"){assert.equal(selected.used_by.length,0);api.state.subscriptions=api.state.subscriptions.filter(item=>item!==selected);body={deleted:true}}
+        else{Object.assign(selected,{name:payload.name,revision:selected.revision+"x"});body=selected}
+      }
       else if(path==="connections/create"){
         const slot=Math.max(0,...api.state.connections.map(row=>row.slot))+1;
-        const server=servers[payload.alias].find(row=>row.id===payload.endpoint_id);
-        body=connection({...payload,slot,network_id:"native-"+slot,endpoint_name:server.name,protocol:server.protocol,state:payload.enabled?"connecting":"disabled"});
+        const server=servers[payload.alias].find(row=>row.id===payload.endpoint_id)||servers[payload.alias].find(row=>row.compatible!==false&&(!payload.candidate_ids?.length||payload.candidate_ids.includes(row.id)));
+        body=connection({...payload,slot,endpoint_id:server.id,network_id:"native-"+slot,endpoint_name:server.name,protocol:server.protocol,state:payload.enabled?"connecting":"disabled"});
         api.state.connections.push(body);
       }else if(path==="connections/update"||path==="connections/enable"){
         body=api.state.connections.find(row=>row.slot===payload.slot);assert.ok(body,"existing connection");
@@ -127,7 +149,7 @@ async function behaviorSuite(name,makeUI){
   },fixture({subscriptions:[]}));
   await test("creates an enabled native connection without a LAN and waits for real health",async ui=>{
     await fill(ui);await ui.click("Create connection");
-    assert.deepEqual(mutations(ui).map(call=>({path:call.path,body:call.body})),[{path:"connections/create",body:{name:"Travel VPN",alias:"demo",endpoint_id:"xhttp",enabled:true}}]);
+    assert.deepEqual(mutations(ui).map(call=>({path:call.path,body:call.body})),[{path:"connections/create",body:{name:"Travel VPN",alias:"demo",endpoint_id:"xhttp",enabled:true,selection_mode:"manual",candidate_ids:[]}}]);
     assert.match(ui.card(1),/Connecting/);assert.doesNotMatch(ui.card(1),/Online/);
     Object.assign(ui.api.state.connections[0],{state:"online",public_ip:"198.51.100.8",latency_ms:47});await ui.poll();
     assert.match(ui.card(1),/Online/);assert.match(ui.card(1),/198\.51\.100\.8/);assert.match(ui.card(1),/47 ms/);
@@ -138,7 +160,7 @@ async function behaviorSuite(name,makeUI){
     Object.assign(ui.api.state.connections[0],{enabled:false,state:"disabled",name:"Changed outside"});await ui.poll();
     assert.equal(ui.field("Connection name").value,"Draft name");assert.equal(ui.field("Server").value,"xhttp");assert.equal(ui.field("Enable connection").checked,true);
     assert.equal(ui.button("Connect",1).disabled,false);
-    await ui.click("Save changes");assert.deepEqual(mutations(ui).at(-1).body,{name:"Draft name",alias:"demo",endpoint_id:"xhttp",enabled:true,slot:1,connection_id:CONNECTION_ID});
+    await ui.click("Save changes");assert.deepEqual(mutations(ui).at(-1).body,{name:"Draft name",alias:"demo",endpoint_id:"xhttp",enabled:true,selection_mode:"manual",candidate_ids:[],slot:1,connection_id:CONNECTION_ID});
     assert.equal(mutations(ui).at(-1).path,"connections/update");assert.equal(ui.api.state.connections[0].network_id,"native-1");
   },fixture({connections:[connection({enabled:true,state:"online"})]}));
   await test("Connect and Stop follow the current native state",async ui=>{
@@ -201,7 +223,7 @@ async function behaviorSuite(name,makeUI){
   },fixture({connections:[connection({enabled:true,state:"online",public_ip:"198.51.100.7",latency_ms:23})]}));
   await test("subscription imports use the existing API and never display their URL",async ui=>{
     await ui.click("Subscriptions");await ui.change("Subscription name","private");await ui.change("HTTPS subscription URL","https://provider.example/private-token");
-    await ui.click("Add subscription");assert.deepEqual(ui.api.calls.find(call=>call.path==="subscription/add").body,{alias:"private",url:"https://provider.example/private-token"});
+    await ui.click("Add subscription");assert.deepEqual(ui.api.calls.find(call=>call.path==="subscription/add").body,{alias:"private",name:"private",url:"https://provider.example/private-token"});
     assert.equal(ui.field("HTTPS subscription URL").value,"");assert.doesNotMatch(ui.text(),/private-token/);
     await ui.click("Refresh servers");assert.equal(ui.api.calls.at(-2).path,"subscription/refresh");
     ui.api.failures.set("subscription/add","Failed https://provider.example/another-secret");
@@ -340,6 +362,102 @@ async function behaviorSuite(name,makeUI){
     ui.clock.expire(15000);await ui.settle();assert.equal(pending.signal.aborted,true);assert.match(ui.text(),/cancelled or timed out/);assert.equal(ui.button("Review changes").disabled,true);
     pending.release();await ui.click("Refresh policies");assert.match(ui.policyRow("guest"),/Guest devices/);assert.equal(ui.clock.intervals.size,1);
   },policyFixture());
-  console.log(name+" connection and policy behavior: "+passed+" checks passed.");
+  await test("beta navigation removes global Refresh and exposes actual monitoring settings",async ui=>{
+    assert.equal(ui.button("Refresh"),null);await ui.click("Settings");assert.equal(ui.activeTab(),"settings");assert.match(ui.text(),/Beta/);assert.match(ui.text(),/0\.3\.1b/);assert.match(ui.text(),/test-core/);
+    assert.equal(ui.field("Health check URL").value,"https://1.1.1.1/cdn-cgi/trace");assert.equal(String(ui.field("Check interval (seconds)").value),"10");
+    await ui.change("Check interval (seconds)","20");await ui.change("Timeout (seconds)","25");await ui.click("Save settings");
+    assert.match(ui.text(),/timeout must not exceed/);assert.equal(ui.api.calls.filter(call=>call.path==="settings/update").length,0);
+    await ui.change("Timeout (seconds)","7");await ui.poll();assert.equal(String(ui.field("Check interval (seconds)").value),"20");
+    await ui.click("Save settings");const write=ui.api.calls.find(call=>call.path==="settings/update");assert.equal(write.body.revision,"settings-1");assert.equal(write.body.settings.health_interval,20);assert.equal(write.body.settings.health_timeout,7);assert.equal(write.body.settings.candidate_concurrency,2);
+    assert.match(ui.text(),/Monitoring settings saved/);await ui.click("Settings");assert.equal(ui.activeTab(),"connections");
+  });
+  await test("settings revision conflicts preserve a draft until explicit reload",async ui=>{
+    await ui.click("Settings");await ui.change("Failures before switching","4");ui.api.settings.revision="changed-elsewhere";await ui.poll();
+    await ui.click("Save settings");assert.match(ui.text(),/Settings changed/);assert.equal(String(ui.field("Failures before switching").value),"4");assert.equal(ui.api.settings.settings.failure_threshold,3);
+    await ui.click("Reload settings");assert.equal(String(ui.field("Failures before switching").value),"3");
+  });
+  await test("server names autofill only until the connection name is edited",async ui=>{
+    await ui.click("Add connection");await ui.change("Subscription","demo");assert.equal(ui.field("Server").value,"");assert.equal(ui.field("Connection name").value,"");
+    await ui.change("Server","ws");assert.equal(ui.field("Connection name").value,"West WS");await ui.change("Server","xhttp");assert.equal(ui.field("Connection name").value,"East XHTTP");
+    await ui.change("Connection name","My custom name");await ui.change("Server","ws");assert.equal(ui.field("Connection name").value,"My custom name");
+    await ui.click("Create connection");assert.equal(mutations(ui).at(-1).body.name,"My custom name");
+  });
+  await test("automatic selection requires a name and a real compatible pool",async ui=>{
+    ui.api.servers.demo.push({id:"unsupported",name:"Unsupported endpoint",protocol:"other",compatible:false,reason:"Unsupported protocol"});
+    await ui.click("Add connection");await ui.change("Subscription","demo");await ui.change("Server selection","automatic");assert.equal(ui.button("Create connection").disabled,true);
+    await ui.change("Connection name","Automatic home");assert.equal(ui.field("Use Unsupported endpoint").disabled,true);
+    await ui.check("Use all compatible servers",false);await ui.check("Use West WS",false);assert.equal(ui.field("Use East XHTTP").checked,true);
+    await ui.click("Create connection");assert.deepEqual(mutations(ui).at(-1).body,{name:"Automatic home",alias:"demo",endpoint_id:"",enabled:true,selection_mode:"automatic",candidate_ids:["xhttp"]});assert.match(ui.card(1),/Automatic/);
+  });
+  await test("disabled automatic connections need an explicit staging server",async ui=>{
+    await ui.click("Add connection");await ui.change("Subscription","demo");await ui.change("Server selection","automatic");await ui.check("Enable connection",false);
+    assert.equal(ui.field("Initial server").value,"");assert.equal(ui.button("Create connection").disabled,true);await ui.change("Initial server","ws");assert.equal(ui.field("Connection name").value,"West WS");
+    await ui.click("Create connection");assert.equal(mutations(ui).at(-1).body.endpoint_id,"ws");assert.equal(mutations(ui).at(-1).body.enabled,false);assert.equal(mutations(ui).at(-1).body.selection_mode,"automatic");
+  });
+  await test("subscription edits retain blank URLs and deletion checks revision and usage",async ui=>{
+    await ui.click("Subscriptions");await ui.click("Edit subscription",{subscription:"demo"});assert.equal(ui.field("Replacement subscription URL").value,"");await ui.change("Display name","Family servers");await ui.click("Save subscription");
+    assert.deepEqual(ui.api.calls.find(call=>call.path==="subscription/update").body,{alias:"demo",name:"Family servers",url:"",revision:"demo-1"});assert.match(ui.text(),/Family servers/);
+    await ui.click("Delete subscription",{subscription:"backup"});assert.equal(ui.api.calls.filter(call=>call.path==="subscription/delete").length,0);
+    ui.api.state.subscriptions.find(item=>item.alias==="backup").used_by=[{connection_id:CONNECTION_ID,name:"Home VPN"}];await ui.poll();assert.equal(ui.button("Delete subscription",{dialog:"Delete subscription"}).disabled,true);
+    await ui.click("Cancel deletion");ui.api.state.subscriptions.find(item=>item.alias==="backup").used_by=[];await ui.poll();await ui.click("Delete subscription",{subscription:"backup"});await ui.click("Delete subscription",{dialog:"Delete subscription"});
+    assert.deepEqual(ui.api.calls.find(call=>call.path==="subscription/delete").body,{alias:"backup",revision:"backup-1"});assert.equal(ui.api.state.subscriptions.some(item=>item.alias==="backup"),false);
+  });
+  await test("Events uses recorded messages in newest-first order",async ui=>{
+    ui.api.events=[{id:"old",timestamp:1000,name:"Home VPN",kind:"offline",message:"Older health failure"},{id:"new",timestamp:2000,name:"Home VPN",kind:"failover",message:"Newer server switch"}];
+    await ui.click("Events");assert.ok(ui.text().indexOf("Newer server switch")<ui.text().indexOf("Older health failure"));
+    ui.api.events.push({id:"newest",timestamp:3000,name:"Home VPN",kind:"online",message:"Connection verified online"});await ui.poll();assert.match(ui.text(),/Connection verified online/);
+  });
+  await test("Health Check renders only recorded states and explicit no-data gaps",async ui=>{
+    ui.api.history={start:1000,end:4600,updated:4600,connections:[{connection_id:CONNECTION_ID,name:"Home VPN",observed_seconds:2000,availability:75,segments:[{start:1000,end:1600,state:"online"},{start:1600,end:2200,state:"failover"},{start:2200,end:2800,state:"offline"},{start:2800,end:3400,state:"disabled"},{start:4000,end:4600,state:"online"}]}]};
+    await ui.poll();assert.deepEqual(ui.historyStates(),["online","failover","offline","disabled","unknown","online"]);assert.match(ui.text(),/75\.0%/);
+    await ui.click("1 h");assert.equal(ui.api.calls.filter(call=>call.path==="history").at(-1).body.hours,1);
+    ui.api.history={start:1000,end:4600,updated:4600,connections:[]};await ui.poll();assert.deepEqual(ui.historyStates(),["unknown"]);assert.doesNotMatch(ui.text(),/100\.0%|75\.0%/);
+  },fixture({connections:[connection()]}));
+  await test("Diagnostics runs real jobs, sorts live results and cancels explicitly",async ui=>{
+    await ui.click("Diagnostics");assert.equal(ui.button("Test servers").disabled,true);await ui.change("Test subscription","demo");await ui.click("Test servers");
+    assert.deepEqual(ui.api.calls.find(call=>call.path==="diagnostics/start").body,{alias:"demo",candidate_ids:[]});assert.equal(ui.button("Test servers").disabled,true);assert.match(ui.text(),/Waiting to test servers/);
+    for(const result of ui.api.diagnosticJob.results)Object.assign(result,{state:"healthy",healthy:true,success_count:3,sample_count:3,latency_ms:result.id==="ws"?90:20});ui.api.diagnosticJob.state="completed";await ui.poll();
+    assert.deepEqual(ui.resultRows().map(row=>row.id),["xhttp","ws"]);assert.match(ui.resultRows()[0].text,/20 ms/);assert.equal(mutations(ui).length,0);
+    await ui.click("Test servers");await ui.click("Cancel test");assert.equal(ui.api.calls.filter(call=>call.path==="diagnostics/cancel").length,1);assert.match(ui.text(),/Cancelling server checks/);assert.equal(ui.button("Cancel test").disabled,true);
+    ui.api.diagnosticJob.state="cancelled";for(const result of ui.api.diagnosticJob.results)result.state="cancelled";await ui.poll();assert.match(ui.text(),/Server checks cancelled/);
+  });
+  await test("Diagnostics resumes a durable job without starting another scan",async ui=>{
+    ui.api.diagnosticJob={job_id:"saved-job",alias:"demo",candidate_ids:["ws"],state:"running",results:[{id:"ws",endpoint_id:"ws",name:"West WS",protocol:"vless",state:"checking",healthy:false,sample_count:1,success_count:0,requested_samples:3}],error_code:""};
+    await ui.click("Diagnostics");assert.equal(ui.field("Test subscription").value,"demo");assert.match(ui.text(),/Checking/);assert.equal(ui.api.calls.filter(call=>call.path==="diagnostics/start").length,0);
+    assert.equal(ui.field("Test all compatible servers").checked,false);assert.equal(ui.field("Test West WS").checked,true);assert.equal(ui.field("Test East XHTTP").checked,false);
+    const pending=ui.api.holdNext("diagnostics/status");await ui.poll();await ui.unmount();assert.equal(pending.signal.aborted,true);assert.equal(ui.api.calls.filter(call=>call.path==="diagnostics/cancel").length,0,"leaving the page preserves the durable job");
+  });
+  await test("Diagnostics preserves the next pool draft while observing the same completed job",async ui=>{
+    ui.api.diagnosticJob={job_id:"saved-job",alias:"demo",candidate_ids:["ws"],state:"completed",results:[],error_code:""};
+    await ui.click("Diagnostics");assert.equal(ui.field("Test all compatible servers").checked,false);
+    await ui.check("Test East XHTTP",true);await ui.poll();assert.equal(ui.field("Test East XHTTP").checked,true,"polling must preserve an edited next pool");
+    await ui.change("Test subscription","backup");await ui.poll();assert.equal(ui.field("Test subscription").value,"backup");assert.equal(ui.field("Test Backup server").checked,true);
+    assert.equal(ui.button("Test servers").disabled,false);await ui.click("Test servers");
+    assert.deepEqual(ui.api.calls.find(call=>call.path==="diagnostics/start").body,{alias:"backup",candidate_ids:[]});
+  });
+  await test("Diagnostics observes replacement jobs across tabs and cancels the current identity",async ui=>{
+    ui.api.diagnosticJob={job_id:"old-job",alias:"demo",candidate_ids:["ws"],state:"running",results:[],error_code:""};
+    await ui.click("Diagnostics");
+    ui.api.diagnosticJob={job_id:"new-job",alias:"backup",candidate_ids:["backup-server"],state:"running",results:[],error_code:""};
+    await ui.poll();assert.equal(ui.field("Test subscription").value,"backup");assert.equal(ui.field("Test all compatible servers").checked,false);assert.equal(ui.field("Test Backup server").checked,true);
+    assert.deepEqual(ui.api.calls.filter(call=>call.path==="diagnostics/status").at(-1).body,{});
+    await ui.click("Cancel test");assert.deepEqual(ui.api.calls.find(call=>call.path==="diagnostics/cancel").body,{job_id:"new-job"});
+    ui.api.diagnosticJob.state="cancelled";await ui.poll();
+    ui.api.diagnosticJob={job_id:"newer-job",alias:"demo",candidate_ids:[],state:"queued",results:[],error_code:""};
+    await ui.click("Connections");await ui.click("Diagnostics");assert.equal(ui.field("Test subscription").value,"demo");assert.equal(ui.button("Cancel test").disabled,false);
+    assert.equal(ui.api.calls.filter(call=>call.path==="diagnostics/start").length,0);
+  });
+  await test("failed diagnostic mutations read the latest job without retrying the mutation",async ui=>{
+    await ui.click("Diagnostics");await ui.change("Test subscription","demo");
+    ui.api.diagnosticJob={job_id:"uncertain-start",alias:"demo",candidate_ids:["ws"],state:"queued",results:[],error_code:""};
+    ui.api.failures.set("diagnostics/start","Diagnostic response unavailable");await ui.click("Test servers");
+    assert.equal(ui.api.calls.filter(call=>call.path==="diagnostics/start").length,1);assert.match(ui.text(),/Diagnostic response unavailable/);
+    assert.equal(ui.field("Test all compatible servers").checked,false);assert.equal(ui.button("Cancel test").disabled,false);
+    ui.api.diagnosticJob={job_id:"newer-running",alias:"backup",candidate_ids:[],state:"running",results:[],error_code:""};
+    ui.api.failures.set("diagnostics/cancel","Select the current diagnostic job");await ui.click("Cancel test");
+    assert.equal(ui.api.calls.filter(call=>call.path==="diagnostics/cancel").length,1);assert.deepEqual(ui.api.calls.find(call=>call.path==="diagnostics/cancel").body,{job_id:"uncertain-start"});
+    assert.equal(ui.field("Test subscription").value,"backup");assert.match(ui.text(),/Select the current diagnostic job/);
+  });
+  console.log(name+" connection, policy and beta behavior: "+passed+" checks passed.");
 }
 module.exports={assert,copy,settle,fixture,connection,policyRoute,memoryStorage,timers,fakeAPI,visibleText,behaviorSuite};

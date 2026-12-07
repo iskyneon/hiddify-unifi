@@ -27,7 +27,10 @@ Linux networking experiments did not establish product behavior.
 | Remove | Refuse policy dependencies; wait for removal | Disabled rollback leaves staged files | Refuse dependencies; wait for removal |
 | Boot | Persistent connection manager | Panel/UI recovery only | Saved enabled connection reconciliation |
 | Policy management | Native table, five bulk actions, review/apply and recovery journal | Disabled pilot only | Same five-action native workflow in dev.3 |
-| Failover/stats | Implemented | Not implemented | Not implemented in this change |
+| Candidate selection/recovery | Primary/backup health management | Not implemented | Beta HTTPS candidate ranking and local-only automatic recovery |
+| Events/Health Check | Bounded events and observed timeline | Not implemented | Beta sanitized events and 1h/24h observed timeline |
+| Settings | Version information and mutable options | Not implemented | Beta About, health URL/timing and recovery controls |
+| Traffic accounting | Interface counters/monthly totals | Not implemented | Not included in Beta0.3.1b |
 
 Reference source: Amnezia `src/service.py` (`Connection`, `Manager`),
 `src/panel_common.py` (`UniFi.save/profile/delete`), `src/panel-module.js`.
@@ -85,4 +88,9 @@ The target gateway acceptance run must establish:
    resume the observed enabled state.
 8. Deletion refuses policy references and never removes a foreign profile.
 
-Failover, traffic accounting and event history remain explicit follow-up scope.
+Beta0.3.1b adds automatic selection/recovery, observed state history and Events.
+It reuses the interaction model, while candidate checks establish HTTPS through
+the selected proxy instead of assuming protocol-independent ICMP reachability.
+Two isolated temporary Core processes at most scan candidates. Recovery keeps
+the native identity and policy references and never calls the native API from
+the background daemon. Traffic accounting remains separate follow-up scope.

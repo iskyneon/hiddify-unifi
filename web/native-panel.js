@@ -281,8 +281,40 @@ const HiddifyPolicies=(()=>{
 })();
 // HIDDIFY_POLICIES_CORE_END
 const API="/proxy/network/hiddify-native/api/";
-const UI_VERSION="0.1.0-alpha.6-dev.3";
-const STATES={disabled:"Stopped",stopped:"Stopped",connecting:"Connecting…",online:"Online",offline:"Offline",error:"Error",unavailable:"Unavailable",unbound:"Profile missing",creating:"Creating…",deleting:"Deleting…",conflict:"Needs attention"};
+const UI_VERSION="0.3.1b";
+const STATES={disabled:"Stopped",stopped:"Stopped",connecting:"Connecting…",online:"Online",failover:"Failover",offline:"Offline",error:"Error",unavailable:"Unavailable",unbound:"Profile missing",creating:"Creating…",deleting:"Deleting…",conflict:"Needs attention"};
+const HISTORY_STATES={online:"Online",failover:"Failover",offline:"Offline",disabled:"Disabled",unknown:"No data"};
+const JOB_ACTIVE=["queued","running","cancelling"];
+const compatibleEndpoint=endpoint=>endpoint?.compatible!==false;
+const displaySubscription=item=>item.name||item.alias;
+const timeText=stamp=>Number.isFinite(stamp)?new Date(stamp*1000).toLocaleString():"—";
+function timelineSegments(start,end,segments){
+ if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return [];
+ const result=[];let cursor=start;
+ for(const segment of (Array.isArray(segments)?segments:[]).slice().sort((a,b)=>a.start-b.start)){
+  if(!Number.isFinite(segment.start)||!Number.isFinite(segment.end))continue;
+  const left=Math.max(cursor,start,segment.start),right=Math.min(end,segment.end);if(right<=left)continue;
+  if(left>cursor)result.push({start:cursor,end:left,state:"unknown"});
+  result.push({start:left,end:right,state:HISTORY_STATES[segment.state]?segment.state:"unknown"});cursor=right;
+ }
+ if(cursor<end)result.push({start:cursor,end,state:"unknown"});return result;
+}
+function rankedResults(job){
+ const order={healthy:0,checking:1,queued:2,failed:3,skipped:4,cancelled:5};
+ return (job?.results||[]).slice().sort((a,b)=>(order[a.state]??9)-(order[b.state]??9)||(a.state==="healthy"?(Number.isFinite(a.latency_ms)?a.latency_ms:Infinity)-(Number.isFinite(b.latency_ms)?b.latency_ms:Infinity):0)||String(a.name).localeCompare(String(b.name)));
+}
+function settingsValues(draft){
+ const result={...draft};for(const key of ["health_interval","health_timeout","failure_threshold","failover_cooldown"])result[key]=Number(result[key]);
+ const limits={health_interval:[5,120],health_timeout:[2,30],failure_threshold:[1,10],failover_cooldown:[15,600]};
+ for(const [key,[low,high]] of Object.entries(limits))if(!Number.isInteger(result[key])||result[key]<low||result[key]>high)throw Error("Enter valid monitoring values within the displayed ranges.");
+ if(result.health_timeout>result.health_interval)throw Error("The timeout must not exceed the check interval.");
+ let url;try{url=new URL(result.health_url)}catch{throw Error("Enter a valid HTTPS health check URL.")}
+ if(url.protocol!=="https:"||url.username||url.password)throw Error("Enter an HTTPS health check URL without credentials.");return result;
+}
+function subscriptionAlias(name,subscriptions){
+ const base=name.toLowerCase().replace(/[^a-z0-9_-]+/g,"-").replace(/^[^a-z0-9]+|[-_]+$/g,"").slice(0,40)||"subscription";
+ let value=base,index=2;while(subscriptions.some(item=>item.alias===value))value=base+"-"+index++;return value;
+}
 const message=error=>String(error?.message||"Unable to complete the operation.").replace(/https?:\/\/[^\s<>]+/gi,"[address hidden]");
 const identified=row=>typeof row?.connection_id==="string"&&/^[a-f0-9]{32}$/.test(row.connection_id);
 const POLICY_ACTIONS=[["assign","Reassign VPN"],["enable","Enable"],["disable","Disable"],["kill-on","Enable Kill Switch"],["kill-off","Disable Kill Switch"]];
@@ -314,6 +346,8 @@ const CSS=`
 [data-hid-panel] .hid-alert{color:#d34b4b;overflow-wrap:anywhere;margin:12px 0}[data-hid-panel] .hid-feedback{font-size:12px;margin:12px 0;overflow-wrap:anywhere}[data-hid-panel] .hid-empty{text-align:center;padding:35px 20px;border:1px dashed var(--desktop-color-neutral-04,#dce1e6);border-radius:6px}
 [data-hid-panel] .hid-table{width:100%;border-collapse:collapse;font:inherit}[data-hid-panel] .hid-table th{text-align:left;font-size:12px;font-weight:500;opacity:.65;padding:0 8px 10px}[data-hid-panel] .hid-table td{padding:10px 8px;border-top:1px solid var(--desktop-color-neutral-04,#dce1e6);overflow-wrap:anywhere}[data-hid-panel] .hid-stack{display:grid;gap:16px;max-width:980px}[data-hid-panel] .hid-policy{margin:10px 0;padding-top:10px;border-top:1px solid var(--desktop-color-neutral-04,#dce1e6)}[data-hid-panel] a{color:var(--desktop-color-ublue-06,#006fff)}
 [data-hid-panel] .hid-policy-workspace{max-width:1120px;gap:12px}[data-hid-panel] .hid-policy-tools{display:flex;align-items:end;gap:12px;flex-wrap:wrap}[data-hid-panel] .hid-policy-tools>.hid-field{flex:1;min-width:170px;margin:0}[data-hid-panel] .hid-policy-tools>button{margin-bottom:1px}[data-hid-panel] .hid-policy-tools input[type=text]{font:inherit;width:100%;min-height:34px;padding:6px;border:1px solid var(--desktop-color-neutral-05,#cfd5dc);border-radius:5px;color:inherit;background:transparent}[data-hid-panel] .hid-table-scroll{overflow:auto}[data-hid-panel] .hid-policy-table td{vertical-align:top}[data-hid-panel] .hid-policy-table th:first-child,[data-hid-panel] .hid-policy-table td:first-child{padding-left:0;width:28px}[data-hid-panel] .hid-policy-table small{display:block;font-size:11px;opacity:.65;margin-top:3px;max-width:340px}[data-hid-panel] .hid-policy-table td:nth-last-child(-n+2){white-space:nowrap}[data-hid-panel] .hid-policy-workspace .hid-actions{margin-top:16px}[data-hid-panel] .hid-policy-workspace>.hid-note,[data-hid-panel] .hid-policy-workspace>.hid-alert,[data-hid-panel] .hid-policy-workspace>.hid-feedback{margin:0}[data-hid-panel] .hid-policy-confirm{border-top:1px solid var(--desktop-color-neutral-04,#dce1e6);padding-top:16px;margin-top:16px}[data-hid-panel] .hid-policy-journal{padding-left:20px;font-size:12px}[data-hid-panel] .hid-policy-journal li{padding:4px 0;overflow-wrap:anywhere}
+[data-hid-panel] .hid-cards{grid-template-columns:1fr}[data-hid-panel] .hid-beta{font-size:10px;font-weight:500;vertical-align:middle;border:1px solid var(--desktop-color-neutral-04,#dce1e6);padding:1px 5px;border-radius:4px;opacity:.65;margin-left:5px}[data-hid-panel] .hid-gear{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--desktop-color-neutral-04,#dce1e6);border-radius:5px;background:none;color:inherit;font-size:17px;cursor:pointer}[data-hid-panel] .hid-gear[aria-pressed=true]{color:var(--desktop-color-ublue-06,#006fff);border-color:currentColor}[data-hid-panel] .hid-pool{font-size:12px;margin:6px 0 14px}[data-hid-panel] .hid-pool summary{opacity:.7;cursor:pointer}[data-hid-panel] .hid-pool-options{display:grid;gap:7px;max-height:210px;overflow:auto}[data-hid-panel] .hid-pool-options label{display:flex;align-items:start;gap:7px}[data-hid-panel] .hid-pool-options small{opacity:.65;margin-left:4px}[data-hid-panel] .hid-settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px}[data-hid-panel] .hid-events{list-style:none;padding:0;margin:0}[data-hid-panel] .hid-events li{display:grid;grid-template-columns:155px 1fr;gap:15px;padding:12px 0;border-top:1px solid var(--desktop-color-neutral-04,#dce1e6)}[data-hid-panel] .hid-events time{font-size:12px;opacity:.65}[data-hid-panel] .hid-events p{font-size:12px;margin:3px 0}[data-hid-panel] .hid-status.failover:before{background:#268aff}[data-hid-panel] .hid-history{margin-top:8px;max-width:1120px}[data-hid-panel] .hid-range{display:flex;gap:5px}[data-hid-panel] .hid-range button{border:0;background:none;color:inherit;opacity:.65;font:inherit;font-size:12px;padding:4px 7px;border-radius:3px;cursor:pointer}[data-hid-panel] .hid-range button[aria-pressed=true]{opacity:1;color:var(--desktop-color-ublue-06,#006fff);background:rgba(0,111,255,.07)}[data-hid-panel] .hid-history-axis{display:flex;justify-content:space-between;font-size:10px;opacity:.6;margin:12px 0 9px}[data-hid-panel] .hid-history-row{margin:12px 0}[data-hid-panel] .hid-history-row-head{display:flex;justify-content:space-between;gap:10px;font-size:12px;margin-bottom:5px}[data-hid-panel] .hid-history-track{height:7px;display:flex;background:#b6bcc4;overflow:hidden;border-radius:2px}[data-hid-panel] .hid-history-track>span{display:block;min-width:0;height:100%}[data-hid-panel] .hid-history-track>.online{background:#35bf69}[data-hid-panel] .hid-history-track>.failover{background:#268aff}[data-hid-panel] .hid-history-track>.offline{background:#e04c54}[data-hid-panel] .hid-history-track>.disabled{background:#e0e3e7}[data-hid-panel] .hid-history-track>.unknown{background:#b6bcc4}[data-hid-panel] .hid-history-legend{display:flex;gap:13px;flex-wrap:wrap;margin-top:14px;font-size:10px;opacity:.65}[data-hid-panel] .hid-history-legend span:before{content:"";display:inline-block;width:6px;height:6px;border-radius:1px;margin-right:4px;background:#b6bcc4}[data-hid-panel] .hid-history-legend .online:before{background:#35bf69}[data-hid-panel] .hid-history-legend .failover:before{background:#268aff}[data-hid-panel] .hid-history-legend .offline:before{background:#e04c54}[data-hid-panel] .hid-history-legend .disabled:before{background:#e0e3e7}
+@media(max-width:600px){[data-hid-panel] .hid-settings-grid{grid-template-columns:1fr}[data-hid-panel] .hid-events li{grid-template-columns:1fr;gap:4px}[data-hid-panel] .hid-history-axis span:nth-child(even){display:none}}
 @media(max-width:850px){[data-hid-panel]{padding:12px}[data-hid-panel] .hid-grid.editing{grid-template-columns:1fr}[data-hid-panel] .hid-editor{grid-row:1}[data-hid-panel] .hid-cards{grid-template-columns:1fr}}
 `;
 function Panel(){
@@ -322,6 +356,8 @@ function Panel(){
  const [form,setForm]=React.useState(null),[endpoints,setEndpoints]=React.useState([]),[endpointBusy,setEndpointBusy]=React.useState(false);
  const [deletion,setDeletion]=React.useState(null),[policy,setPolicy]=React.useState(()=>policyEmpty(""));
  const [alias,setAlias]=React.useState(""),[url,setUrl]=React.useState("");
+ const [extra,setExtra]=React.useState({history:null,hours:24,historyError:"",events:[],eventsError:"",eventsLoaded:false,settings:null,settingsDraft:null,settingsError:"",settingsLoading:false,diagnosticAlias:"",diagnosticEndpoints:[],diagnosticAll:true,diagnosticCandidates:[],diagnosticJob:null,diagnosticSeenId:"",diagnosticRestored:false,diagnosticError:"",diagnosticLoading:false,subscriptionEdit:null,subscriptionDelete:null});
+ const extraState=React.useRef(extra),extraReads=React.useRef(new Map()),tabState=React.useRef("connections");
  const mounted=React.useRef(false),locked=React.useRef(false),apiState=React.useRef(null),freshState=React.useRef(false),csrf=React.useRef("");
  const reads=React.useRef(null),controllers=React.useRef(new Set()),endpointRead=React.useRef(null),endpointSeq=React.useRef(0);
  const policyState=React.useRef(policy),policyContext=React.useRef(null);
@@ -333,10 +369,85 @@ function Panel(){
  const editValid=!form||form.slot==null||identified(selected)&&selected.connection_id===form.connection_id;
  const policyLink=policyURL(data?.policy_editor_url);
  const btn=(label,action,primary=false,disabled=false)=>h(Button,{type:"button",variant:primary?"primary":"default",disabled:!!busy||disabled,onClick:action},label);
- const field=(label,control)=>h("div",{className:"hid-field"},h("label",null,label),control);
+ const field=(label,control)=>{const id="hiddify-field-"+label.toLowerCase().replace(/[^a-z0-9]+/g,"-");return h("div",{className:"hid-field"},h("label",{htmlFor:id},label),React.cloneElement(control,{id,"aria-label":label}))};
  const options=(items,placeholder)=>[h("option",{value:"",key:"empty"},placeholder),...items.map(item=>h("option",{key:item.value,value:item.value},item.label))];
  const details=items=>h("dl",{className:"hid-info"},...items.flatMap(([label,value])=>[h("dt",{key:label+"a"},label),h("dd",{key:label+"b"},value??"—")]));
  const rowState=row=>fresh?(STATES[row.state]||"Unavailable"):"Unavailable";
+ function changeExtra(patch){const next={...extraState.current,...patch};extraState.current=next;if(mounted.current)setExtra(next)}
+ function cancelExtra(key){extraReads.current.get(key)?.abort();extraReads.current.delete(key)}
+ async function extraRequest(key,path,payload,onSuccess,errorKey,replace=false){
+  if(!mounted.current||locked.current||!freshState.current||apiState.current?.version!==UI_VERSION)return;
+  if(extraReads.current.has(key)){if(!replace)return;extraReads.current.get(key).abort()}
+  const controller=new AbortController();extraReads.current.set(key,controller);
+  try{const result=await post(path,payload,controller);if(mounted.current&&extraReads.current.get(key)===controller){onSuccess(result);if(errorKey)changeExtra({[errorKey]:""})}}
+  catch(exc){if(mounted.current&&extraReads.current.get(key)===controller&&errorKey)changeExtra({[errorKey]:message(exc)})}
+  finally{if(extraReads.current.get(key)===controller)extraReads.current.delete(key)}
+ }
+ function loadHistory(hours=extraState.current.hours,replace=false){
+  return extraRequest("history","history",{hours},result=>changeExtra({history:result}),"historyError",replace);
+ }
+ function chooseHours(hours){changeExtra({hours,historyError:""});loadHistory(hours,true)}
+ function loadEvents(){return extraRequest("events","events/list",{limit:100},result=>changeExtra({events:Array.isArray(result.events)?result.events:[],eventsLoaded:true}),"eventsError")}
+ async function loadSettings(replace=false){
+  if(extraState.current.settingsDraft&&!replace)return;
+  changeExtra({settingsLoading:true});
+  await extraRequest("settings","settings/get",{},result=>changeExtra({settings:result,settingsDraft:{...result.settings}}),"settingsError",replace);
+  if(mounted.current)changeExtra({settingsLoading:false});
+ }
+ async function saveSettings(){
+  const current=extraState.current;if(!current.settings||!current.settingsDraft)return;
+  let settings;try{settings=settingsValues(current.settingsDraft)}catch(exc){changeExtra({settingsError:message(exc)});return}
+  await operation("Saving monitoring settings…",async()=>{const result=await post("settings/update",{revision:current.settings.revision,settings});changeExtra({settings:result,settingsDraft:{...result.settings},settingsError:""});setNotice("Monitoring settings saved.")});
+ }
+ function loadDiagnosticStatus(){
+  return extraRequest("diagnostic-status","diagnostics/status",{},result=>{
+   const current=extraState.current,identifier=result?.job_id||"",changed=!current.diagnosticRestored||identifier!==current.diagnosticSeenId;
+   const candidates=Array.isArray(result?.candidate_ids)?result.candidate_ids:[];
+   changeExtra({diagnosticSeenId:identifier,diagnosticRestored:true,
+    ...(changed||!result||current.diagnosticJob?.job_id===identifier?{diagnosticJob:result}:{}),
+    ...(changed&&result?{diagnosticAlias:result.alias,diagnosticAll:candidates.length===0,diagnosticCandidates:[...candidates]}:{})});
+   if(changed&&result)loadDiagnosticEndpoints(result.alias);
+  },"diagnosticError");
+ }
+ async function loadDiagnosticEndpoints(value){
+  changeExtra({diagnosticEndpoints:[],diagnosticLoading:!!value});
+  if(!value)return;
+  await extraRequest("diagnostic-endpoints","endpoints",{alias:value},result=>{if(extraState.current.diagnosticAlias===value)changeExtra({diagnosticEndpoints:(result.endpoints||[]).filter(endpoint=>typeof endpoint.id==="string"&&typeof endpoint.name==="string")})},"diagnosticError",true);
+  if(mounted.current&&extraState.current.diagnosticAlias===value)changeExtra({diagnosticLoading:false});
+ }
+ function chooseDiagnostic(value){
+  if(JOB_ACTIVE.includes(extraState.current.diagnosticJob?.state))return;
+  cancelExtra("diagnostic-status");
+  changeExtra({diagnosticAlias:value,diagnosticAll:true,diagnosticCandidates:[],diagnosticJob:null,diagnosticRestored:true,diagnosticError:""});loadDiagnosticEndpoints(value);
+ }
+ async function startDiagnostic(){
+  const current=extraState.current,count=current.diagnosticAll?current.diagnosticEndpoints.filter(compatibleEndpoint).length:current.diagnosticCandidates.length;
+  if(!current.diagnosticAlias||JOB_ACTIVE.includes(current.diagnosticJob?.state)||count<1||count>100)return;cancelExtra("diagnostic-status");
+  await operation("Starting server checks…",async()=>{const job=await post("diagnostics/start",{alias:current.diagnosticAlias,candidate_ids:current.diagnosticAll?[]:current.diagnosticCandidates});changeExtra({diagnosticJob:job,diagnosticSeenId:job.job_id,diagnosticRestored:true,diagnosticError:""})});
+ }
+ async function cancelDiagnostic(){
+  const job=extraState.current.diagnosticJob;if(!job||!JOB_ACTIVE.includes(job.state))return;
+  cancelExtra("diagnostic-status");
+  await operation("Cancelling server checks…",async()=>{const result=await post("diagnostics/cancel",{job_id:job.job_id});changeExtra({diagnosticJob:result,diagnosticError:""})});
+ }
+ function pollExtras(){
+  const current=tabState.current;
+  if(current==="connections")loadHistory();else if(current==="events")loadEvents();else if(current==="diagnostics")loadDiagnosticStatus();else if(current==="settings"&&!extraState.current.settingsDraft)loadSettings();
+ }
+ function subscriptionInUse(alias){return apiState.current?.subscriptions?.find(item=>item.alias===alias)?.used_by||[]}
+ function editSubscription(item){changeExtra({subscriptionDelete:null,subscriptionEdit:{alias:item.alias,name:displaySubscription(item),url:"",revision:item.revision}});setError("")}
+ async function saveSubscription(){
+  const current=extraState.current.subscriptionEdit,record=apiState.current?.subscriptions?.find(item=>item.alias===current?.alias);
+  if(!current||!record||record.revision!==current.revision){setError("The subscription changed. Reopen it before saving.");return}
+  if(!current.name.trim()){setError("Enter a subscription display name.");return}
+  await operation("Saving subscription…",async()=>{await post("subscription/update",{alias:current.alias,name:current.name.trim(),url:current.url.trim(),revision:current.revision});changeExtra({subscriptionEdit:null});setNotice("Subscription saved.");if(form?.alias===current.alias)await loadEndpoints(current.alias)});
+ }
+ async function deleteSubscription(){
+  const current=extraState.current.subscriptionDelete,record=apiState.current?.subscriptions?.find(item=>item.alias===current?.alias);
+  if(!current||!record||record.revision!==current.revision){setError("The subscription changed. Review it before deleting.");return}
+  if(subscriptionInUse(current.alias).length){setError("This subscription is used by a connection. Change or remove that connection first.");return}
+  await operation("Deleting subscription…",async()=>{await post("subscription/delete",{alias:current.alias,revision:current.revision});changeExtra({subscriptionDelete:null,subscriptionEdit:extraState.current.subscriptionEdit?.alias===current.alias?null:extraState.current.subscriptionEdit});setNotice("Subscription deleted.")});
+ }
  function activePolicySite(){
   const advertised=apiState.current?.site,site=HiddifyPolicies.site(location.pathname||"",location.hash||"");
   if(!HiddifyPolicies.id(advertised)||site!==advertised)throw Error("Open Hiddify in the UniFi site managed by this installation before changing policies.");
@@ -435,6 +546,7 @@ function Panel(){
  }
  function selectTab(value){
   if(locked.current)return;
+  tabState.current=value;
   if(value!==tab){if(tab==="policies"){disposePolicies();changePolicies({ready:false,loading:false,preview:null,confirm:null})}setTab(value)}
   else if(value==="policies")loadPolicies();
  }
@@ -459,7 +571,7 @@ function Panel(){
  async function post(path,payload,controller){
   checkAPI(path);
   if(!csrf.current)throw Error("Your UniFi session has expired. Refresh the page.");
-  return request(path,payload,controller,path.startsWith("connections/")?120000:30000);
+  return request(path,payload,controller,path.startsWith("connections/")?180000:30000);
  }
  async function refresh(force=false){
   if(!mounted.current||reads.current||locked.current&&!force)return;
@@ -467,7 +579,7 @@ function Panel(){
   try{
    const body=await request("state",undefined,controller,10000);
    if(reads.current!==controller)return;
-   apiState.current=body;freshState.current=true;setData(body);setFresh(true);setReadError("");
+   apiState.current=body;freshState.current=true;setData(body);setFresh(true);setReadError("");pollExtras();
   }catch(exc){if(mounted.current&&reads.current===controller){freshState.current=false;setFresh(false);setReadError("Unable to refresh connection status. Check your UniFi session and refresh.")}}
   finally{if(reads.current===controller)reads.current=null}
  }
@@ -491,17 +603,19 @@ function Panel(){
  }
  function open(row=null){
   selectTab("connections");setError("");setNotice("");setDeletion(null);
-  setForm(row?{slot:row.slot,connection_id:row.connection_id,name:row.name,alias:row.alias,endpoint_id:row.endpoint_id,enabled:row.enabled===true}:
-   {slot:null,name:"",alias:"",endpoint_id:"",enabled:true});
+  setForm(row?{slot:row.slot,connection_id:row.connection_id,name:row.name,nameEdited:true,alias:row.alias,endpoint_id:row.endpoint_id,enabled:row.enabled===true,selection_mode:row.selection_mode||"manual",candidate_ids:row.candidate_ids||[],poolAll:!row.candidate_ids?.length}:
+   {slot:null,name:"",nameEdited:false,alias:"",endpoint_id:"",enabled:true,selection_mode:"manual",candidate_ids:[],poolAll:true});
   loadEndpoints(row?.alias||"");
  }
  function close(){endpointSeq.current++;endpointRead.current?.abort();setForm(null);setEndpointBusy(false)}
- function edit(key,value){setForm(current=>({...current,[key]:value}));setError("")}
- function chooseSubscription(value){setForm(current=>({...current,alias:value,endpoint_id:""}));loadEndpoints(value)}
+ function edit(key,value){setForm(current=>({...current,[key]:value,...(key==="name"?{nameEdited:true}:{})}));setError("")}
+ function chooseServer(value){const endpoint=endpoints.find(item=>item.id===value);setForm(current=>({...current,endpoint_id:value,...(!current.nameEdited&&endpoint?{name:endpoint.name.slice(0,64)}:{})}));setError("")}
+ function chooseSubscription(value){setForm(current=>({...current,alias:value,endpoint_id:"",candidate_ids:[],poolAll:true}));loadEndpoints(value)}
+ function changeConnectionPool(id,checked){setForm(current=>{const list=current.poolAll?endpoints.filter(compatibleEndpoint).map(item=>item.id):current.candidate_ids;return {...current,poolAll:false,candidate_ids:checked?[...new Set([...list,id])]:list.filter(value=>value!==id)}})}
  async function save(){
   if(form?.slot!=null&&!apiState.current?.connections?.some(row=>row.slot===form.slot&&identified(row)&&row.connection_id===form.connection_id)){setError("The connection changed. Review it before saving.");return}
-  if(!form||!editValid||!form.name.trim()||!form.alias||!endpoints.some(item=>item.id===form.endpoint_id)){setError("Enter a connection name and choose a server from the selected subscription.");return}
-  const payload={name:form.name.trim(),alias:form.alias,endpoint_id:form.endpoint_id,enabled:form.enabled};
+  if(!form||!formReady){setError("Enter a connection name and choose a compatible server or an automatic server pool.");return}
+  const payload={name:form.name.trim(),alias:form.alias,endpoint_id:form.endpoint_id,enabled:form.enabled,selection_mode:form.selection_mode,candidate_ids:form.selection_mode==="automatic"&&!form.poolAll?form.candidate_ids:[]};
   if(form.slot!=null){payload.slot=form.slot;payload.connection_id=form.connection_id}
   await operation(form.slot==null?"Creating connection…":"Saving connection…",async()=>{
    await post(form.slot==null?"connections/create":"connections/update",payload);
@@ -529,8 +643,9 @@ function Panel(){
  }
  React.useEffect(()=>{
   mounted.current=true;refresh();const timer=setInterval(()=>refresh(),3000);
-  return()=>{mounted.current=false;clearInterval(timer);endpointSeq.current++;disposePolicies();for(const controller of controllers.current)controller.abort();controllers.current.clear()};
+  return()=>{mounted.current=false;clearInterval(timer);endpointSeq.current++;disposePolicies();for(const controller of controllers.current)controller.abort();controllers.current.clear();extraReads.current.clear()};
  },[]);
+ React.useEffect(()=>{pollExtras()},[tab]);
  React.useEffect(()=>{
   if(tab!=="policies")return;
   loadPolicies();return()=>disposePolicies();
@@ -540,22 +655,29 @@ function Panel(){
   const target=policy.confirm?policyConfirmRef.current:policy.preview?policyReviewRef.current:policy.error||policy.feedback&&!policy.feedback.startsWith("Loaded ")&&policy.feedback!=="Loading policies…"?policyFeedbackRef.current:null;
   target?.scrollIntoView?.({block:"nearest",behavior:"smooth"});
  },[tab,policy.preview,policy.confirm,policy.error,policy.feedback]);
- const formReady=form&&form.name.trim()&&form.alias&&endpoints.some(item=>item.id===form.endpoint_id)&&editValid&&!endpointBusy;
+ const poolSize=form?.poolAll?endpoints.filter(compatibleEndpoint).length:form?.candidate_ids.length||0;
+ const formReady=form&&form.name.trim()&&form.alias&&editValid&&!endpointBusy&&(form.selection_mode!=="automatic"||poolSize>0&&poolSize<=100)&&(form.selection_mode==="automatic"&&form.enabled||endpoints.some(item=>item.id===form.endpoint_id&&compatibleEndpoint(item)))&&(form.selection_mode!=="automatic"||form.poolAll||form.candidate_ids.length>0&&form.candidate_ids.every(id=>endpoints.some(item=>item.id===id&&compatibleEndpoint(item))))&&(form.selection_mode!=="automatic"||form.enabled||form.poolAll||form.candidate_ids.includes(form.endpoint_id));
  const editor=form&&h("aside",{className:"hid-editor","aria-label":form.slot==null?"Add connection":"Edit connection"},
   h("div",{className:"hid-card-head"},h("h3",null,form.slot==null?"Add connection":"Edit connection"),btn("Close",close)),
   !editValid&&h("p",{className:"hid-alert"},"This native connection is no longer available. Close the editor and refresh."),
   field("Connection name",h(Input,{"aria-label":"Connection name",value:form.name,maxLength:64,disabled:!!busy,onChange:event=>edit("name",event?.target?event.target.value:String(event))})),
-  field("Subscription",h("select",{value:form.alias,disabled:!!busy,onChange:event=>chooseSubscription(event.target.value)},options(subs.map(item=>({value:item.alias,label:item.alias})),"Select a subscription"))),
-  field("Server",h("select",{value:form.endpoint_id,disabled:!!busy||endpointBusy||!form.alias,onChange:event=>edit("endpoint_id",event.target.value)},
-   options(endpoints.map(item=>({value:item.id,label:item.name+" · "+item.protocol})),endpointBusy?"Loading servers…":"Select a server"),
+  field("Subscription",h("select",{value:form.alias,disabled:!!busy,onChange:event=>chooseSubscription(event.target.value)},options(subs.map(item=>({value:item.alias,label:displaySubscription(item)})),"Select a subscription"))),
+  field("Server selection",h("select",{value:form.selection_mode,disabled:!!busy,onChange:event=>edit("selection_mode",event.target.value)},h("option",{value:"manual"},"Manual"),h("option",{value:"automatic"},"Automatic"))),
+  form.selection_mode==="automatic"&&h("p",{className:"hid-note"},"Choose the fastest healthy server and switch to another server after repeated failures. The native VPN profile and its policies stay in place."),
+  form.selection_mode==="automatic"&&poolSize>100&&h("p",{className:"hid-alert"},"Select up to 100 compatible servers in the server pool."),
+  (form.selection_mode==="manual"||!form.enabled)&&field(form.selection_mode==="automatic"?"Initial server":"Server",h("select",{value:form.endpoint_id,disabled:!!busy||endpointBusy||!form.alias,onChange:event=>chooseServer(event.target.value)},
+   h("option",{value:""},endpointBusy?"Loading servers…":"Select a server"),...endpoints.map(item=>h("option",{key:item.id,value:item.id,disabled:!compatibleEndpoint(item)},item.name+" · "+item.protocol+(compatibleEndpoint(item)?"":" · Unsupported"))),
    form.endpoint_id&&!endpoints.some(item=>item.id===form.endpoint_id)&&h("option",{value:form.endpoint_id},"Saved server unavailable · choose another"))),
+  form.selection_mode==="automatic"&&h("details",{className:"hid-pool"},h("summary",null,"Server pool · "+(form.poolAll?"All compatible servers":form.candidate_ids.length+" selected")),
+   h("label",{className:"hid-check"},h("input",{type:"checkbox",checked:form.poolAll,disabled:!!busy||endpointBusy,onChange:event=>setForm(current=>({...current,poolAll:event.target.checked,candidate_ids:event.target.checked?[]:endpoints.filter(compatibleEndpoint).map(item=>item.id)}))}),"Use all compatible servers"),
+   h("div",{className:"hid-pool-options"},...endpoints.map(item=>h("label",{key:item.id},h("input",{type:"checkbox","aria-label":"Use "+item.name,checked:compatibleEndpoint(item)&&(form.poolAll||form.candidate_ids.includes(item.id)),disabled:!!busy||!compatibleEndpoint(item),onChange:event=>changeConnectionPool(item.id,event.target.checked)}),item.name,h("small",null,compatibleEndpoint(item)?item.protocol:"Unsupported"))))),
   !subs.length&&h("p",{className:"hid-note"},"Add a subscription to choose a server."," ",btn("Add a subscription",()=>selectTab("subscriptions"))),
   h("label",{className:"hid-check"},h("input",{type:"checkbox",checked:form.enabled,disabled:!!busy,onChange:event=>edit("enabled",event.target.checked)}),"Enable connection"),
   h("p",{className:"hid-note"},"Devices and networks use this connection only after you assign a UniFi policy. You can manage policies separately after creation."),
   h("div",{className:"hid-actions"},btn("Cancel",close),btn(form.slot==null?"Create connection":"Save changes",save,true,!available||!formReady)));
  const cards=rows.map(row=>h("article",{key:row.slot,className:"hid-card","data-connection":row.slot},
   h("div",{className:"hid-card-head"},h("h3",null,row.name),h("span",{className:"hid-status "+(fresh?row.state:"unavailable"),role:"status"},rowState(row))),
-  details([["Server",row.endpoint_name||"Unavailable"],["Subscription",row.alias],["Protocol",row.protocol],["Public IP",fresh&&row.state==="online"?row.public_ip||"—":"—"],["Latency",fresh&&row.state==="online"&&Number.isFinite(row.latency_ms)?row.latency_ms+" ms":"—"]]),
+  details([["Server",row.endpoint_name||"Unavailable"],["Subscription",displaySubscription(subs.find(item=>item.alias===row.alias)||{alias:row.alias})],["Selection",row.selection_mode==="automatic"?"Automatic"+(row.failover_state&&row.failover_state!=="idle"?" · "+row.failover_state:""):"Manual"],["Public IP",fresh&&["online","failover"].includes(row.state)?row.public_ip||"—":"—"],["Latency",fresh&&["online","failover"].includes(row.state)&&Number.isFinite(row.latency_ms)?row.latency_ms+" ms":"—"]]),
   row.message&&h("p",{className:"hid-note"},message({message:row.message})),
   h("div",{className:"hid-actions"},
    btn(row.enabled?"Stop":"Connect",()=>toggle(row),!row.enabled,!available||!identified(row)||!row.network_id||["creating","deleting"].includes(row.state)),
@@ -569,21 +691,35 @@ function Panel(){
    deleteRow.policies_available===false?h("p",{className:"hid-alert"},"Policy assignments are unavailable. Refresh before deleting this connection."):
    deleteRow.policies?.length?h("p",{className:"hid-alert"},"Reassign or remove its UniFi policies before deleting this connection."):null,
   h("div",{className:"hid-actions"},btn("Cancel deletion",()=>setDeletion(null)),btn("Delete connection",remove,true,!available||!deleteRow||deleteRow.policies_available===false||!!deleteRow.policies?.length)));
+ const history=extra.history,historyRows=history?.connections?.length?history.connections:rows.map(row=>({connection_id:row.connection_id,name:row.name,segments:[],availability:null}));
+ const historyView=h("section",{className:"hid-history","aria-label":"Health Check"},h("div",{className:"hid-card-head"},h("h3",null,"Health Check"),h("div",{className:"hid-range",role:"group","aria-label":"History range"},...[1,24].map(hours=>h("button",{key:hours,type:"button","aria-pressed":extra.hours===hours,disabled:!!busy,onClick:()=>chooseHours(hours)},hours+" h")))),
+  extra.historyError&&h("p",{className:"hid-alert",role:"alert"},extra.historyError),
+  history&&h("div",{className:"hid-history-axis"},...[0,.25,.5,.75,1].map(fraction=>h("span",{key:fraction},new Date((history.start+(history.end-history.start)*fraction)*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})))),
+  ...historyRows.map(row=>h("div",{className:"hid-history-row",key:row.connection_id,"data-history":row.connection_id},h("div",{className:"hid-history-row-head"},h("span",null,row.name),h("span",{title:"Availability over observed active periods"},Number.isFinite(row.availability)&&row.observed_seconds>0?row.availability.toFixed(1)+"%":"No data")),
+   h("div",{className:"hid-history-track",role:"img","aria-label":row.name+" recorded health"},...timelineSegments(history?.start,history?.end,row.segments).map((segment,index)=>h("span",{key:index,className:segment.state,"data-health-state":segment.state,style:{width:(segment.end-segment.start)/(history.end-history.start)*100+"%"},title:HISTORY_STATES[segment.state]+" · "+timeText(segment.start)+" – "+timeText(segment.end)}))))),
+  !historyRows.length&&h("p",{className:"hid-note"},"No connection history recorded yet."),historyRows.some(row=>row.summarized)&&h("p",{className:"hid-note"},"Timeline grouped into intervals; mixed intervals are shown as No data. Availability uses the original observations."),h("div",{className:"hid-history-legend"},...Object.entries(HISTORY_STATES).map(([state,label])=>h("span",{key:state,className:state},label))),h("p",{className:"hid-note"},"Recorded connection health. Gray gaps indicate missing measurements. Hover over a segment for its time and state."));
  const connections=h("div",{className:"hid-stack",style:{maxWidth:1120}},deleteDialog,
   h("div",{className:"hid-grid"+(form?" editing":"")},rows.length?h("div",{className:"hid-cards"},cards):h("div",{className:"hid-empty"},
    h("h3",null,data?"Your first connection":"Loading connections…"),h("p",{className:"hid-note"},"Add a subscription, then choose a server. Hiddify creates a native UniFi VPN profile for each saved connection."),
-   btn(subs.length?"Choose a server":"Add a subscription",()=>subs.length?open():selectTab("subscriptions"),true,!fresh||!compatible)),editor));
+   btn(subs.length?"Choose a server":"Add a subscription",()=>subs.length?open():selectTab("subscriptions"),true,!fresh||!compatible)),editor),historyView);
  const subscriptions=h("div",{className:"hid-stack"},
   h("section",{className:"hid-section"},h("h3",null,"Subscriptions"),subs.length?h("table",{className:"hid-table"},
-   h("thead",null,h("tr",null,...["Name","Servers","Updated",""].map(label=>h("th",{key:label},label)))),
-   h("tbody",null,...subs.map(item=>h("tr",{key:item.alias},h("td",null,item.alias),h("td",null,item.count),h("td",null,item.updated_utc?new Date(item.updated_utc).toLocaleString():"—"),
-    h("td",null,btn("Refresh servers",()=>operation("Refreshing servers…",async()=>{await post("subscription/refresh",{alias:item.alias});if(form?.alias===item.alias)await loadEndpoints(item.alias);setNotice("Subscription refreshed.")}),false,!fresh||!compatible)))))):
+   h("thead",null,h("tr",null,...["Name","Servers","Used by","Updated",""].map(label=>h("th",{key:label},label)))),
+   h("tbody",null,...subs.map(item=>h("tr",{key:item.alias,"data-subscription":item.alias},h("td",null,displaySubscription(item)),h("td",null,item.count),h("td",null,(item.used_by||[]).map(row=>row.name).join(", ")||"—"),h("td",null,item.updated_utc?new Date(item.updated_utc).toLocaleString():timeText(item.updated)),
+    h("td",null,h("div",{className:"hid-actions"},btn("Refresh servers",()=>operation("Refreshing servers…",async()=>{await post("subscription/refresh",{alias:item.alias});if(form?.alias===item.alias)await loadEndpoints(item.alias);setNotice("Subscription refreshed.")}),false,!fresh||!compatible),btn("Edit subscription",()=>editSubscription(item),false,!fresh||!compatible),btn("Delete subscription",()=>changeExtra({subscriptionDelete:{alias:item.alias,name:displaySubscription(item),revision:item.revision},subscriptionEdit:null}),false,!fresh||!compatible||!!item.used_by?.length))))))):
    h("p",{className:"hid-note"},"No subscriptions yet.")),
+  extra.subscriptionEdit&&h("section",{className:"hid-section"},h("h3",null,"Edit subscription"),
+   field("Display name",h(Input,{value:extra.subscriptionEdit.name,maxLength:80,disabled:!!busy,onChange:event=>changeExtra({subscriptionEdit:{...extraState.current.subscriptionEdit,name:event?.target?event.target.value:String(event)}})})),
+   field("Replacement subscription URL",h(Input,{type:"password",value:extra.subscriptionEdit.url,autoComplete:"off",disabled:!!busy,onChange:event=>changeExtra({subscriptionEdit:{...extraState.current.subscriptionEdit,url:event?.target?event.target.value:String(event)}})})),
+   h("p",{className:"hid-note"},"Leave the URL blank to retain the stored subscription. The existing private URL is never displayed."),h("div",{className:"hid-actions"},btn("Cancel edit",()=>changeExtra({subscriptionEdit:null})),btn("Save subscription",saveSubscription,true,!fresh||!compatible||!extra.subscriptionEdit.name.trim()))),
+  extra.subscriptionDelete&&h("section",{className:"hid-section",role:"alertdialog","aria-label":"Delete subscription"},h("h3",null,"Delete "+extra.subscriptionDelete.name+"?"),
+   h("p",{className:"hid-note"},subscriptionInUse(extra.subscriptionDelete.alias).length?"This subscription is used by a connection. Change or remove that connection first.":"This removes the subscription and its stored servers."),
+   h("div",{className:"hid-actions"},btn("Cancel deletion",()=>changeExtra({subscriptionDelete:null})),btn("Delete subscription",deleteSubscription,true,!fresh||!compatible||!!subscriptionInUse(extra.subscriptionDelete.alias).length))),
   h("section",{className:"hid-section"},h("h3",null,"Add a subscription"),
-   field("Subscription name",h(Input,{"aria-label":"Subscription name",value:alias,maxLength:48,disabled:!!busy,onChange:event=>setAlias(event?.target?event.target.value:String(event))})),
+   field("Subscription name",h(Input,{"aria-label":"Subscription name",value:alias,maxLength:80,disabled:!!busy,onChange:event=>setAlias(event?.target?event.target.value:String(event))})),
    field("HTTPS subscription URL",h(Input,{"aria-label":"HTTPS subscription URL",type:"password",value:url,autoComplete:"off",disabled:!!busy,onChange:event=>setUrl(event?.target?event.target.value:String(event))})),
    h("p",{className:"hid-note"},"Your subscription URL and credentials are stored privately on the gateway."),
-   btn("Add subscription",()=>operation("Importing subscription…",async()=>{const result=await post("subscription/add",{alias:alias.trim(),url:url.trim()});setUrl("");setAlias("");setNotice((result.count??"Subscription")+" servers imported. Add a connection to choose a server.")}),true,!fresh||!compatible||!alias.trim()||!url.trim())));
+   btn("Add subscription",()=>operation("Importing subscription…",async()=>{const result=await post("subscription/add",{alias:subscriptionAlias(alias.trim(),subs),name:alias.trim(),url:url.trim()});setUrl("");setAlias("");setNotice((result.count??"Subscription")+" servers imported. Add a connection to choose a server.")}),true,!fresh||!compatible||!alias.trim()||!url.trim())));
  const policyVisible=policy.routes.filter(route=>(!policy.source||route.network_id===policy.source)&&[policyName(route),networkName(route.network_id)].join(" ").toLowerCase().includes(policy.search.toLowerCase()));
  const policyWritable=policy.routes.filter(route=>!policyReason(route)),visibleWritable=policyVisible.filter(route=>!policyReason(route));
  const policyDestinations=HiddifyPolicies.destinations(policy.networks);
@@ -626,15 +762,35 @@ function Panel(){
     h("h3",null,policy.confirm.action==="restore"?"Restore previous settings?":"Discard rollback information?"),
     h("p",{className:"hid-note"},policy.confirm.action==="restore"?"Restore the policies in this journal to their previous settings. Traffic may be interrupted. Independently changed rules will not be overwritten.":"This removes the saved recovery information from this browser. No policy settings will be changed."),
     h("div",{className:"hid-actions"},btn("Cancel",()=>changePolicies({confirm:null})),btn(policy.confirm.action==="restore"?"Confirm restore":"Confirm discard",()=>policy.confirm.action==="restore"?applyPolicies(true):discardJournal(),true,policy.confirm.action==="restore"&&!policyAvailable)))));
- const diagnostics=h("section",{className:"hid-section",style:{maxWidth:720}},h("h3",null,"Diagnostics"),
-  details([["Interface version",UI_VERSION],["Backend version",data?.version],["UniFi API",data?.network_api_available?"Available":"Unavailable"],["Native interface",data?.native_ui?.state||"Unavailable"],["Status updates",fresh?"Current · every 3 seconds":"Unavailable"]]),
-  h("p",{className:"hid-note"},"Connection health and policy assignments are shown in Connections and Policies."));
+ const events=h("div",{className:"hid-stack"},h("h3",null,"Events"),extra.eventsError&&h("p",{className:"hid-alert",role:"alert"},extra.eventsError),
+  extra.events.length?h("ul",{className:"hid-events"},...extra.events.slice().sort((a,b)=>b.timestamp-a.timestamp).map((event,index)=>h("li",{key:event.id||index},h("time",null,timeText(event.timestamp)),h("div",null,h("strong",null,event.name||"Hiddify"),h("p",null,message({message:event.message||event.kind})))))):h("p",{className:"hid-note"},extra.eventsLoaded?"No events recorded yet.":"Loading events…"));
+ const job=extra.diagnosticJob,jobActive=JOB_ACTIVE.includes(job?.state),jobResults=rankedResults(job);
+ const diagnosticStatus=job?({queued:"Waiting to test servers…",running:"Testing servers…",cancelling:"Cancelling server checks…",cancelled:"Server checks cancelled.",completed:"HTTPS tests complete. Results ranked by response time.",failed:"Server checks failed."}[job.state]||job.state)+" "+jobResults.filter(item=>!["queued","checking"].includes(item.state)).length+" / "+jobResults.length+" finished.":"Choose a subscription to test its servers.";
+ const diagnostics=h("div",{className:"hid-stack",style:{maxWidth:1120}},h("div",null,h("h3",null,"Diagnostics"),h("p",{className:"hid-note"},"Test subscription servers with real HTTPS requests. Healthy servers are sorted by median response time. These checks do not change a connection or its policies.")),
+  h("div",{className:"hid-policy-tools"},field("Test subscription",h("select",{value:extra.diagnosticAlias,disabled:!!busy||jobActive,onChange:event=>chooseDiagnostic(event.target.value)},options(subs.map(item=>({value:item.alias,label:displaySubscription(item)})),"Select a subscription"))),
+   btn("Test servers",startDiagnostic,true,!fresh||!compatible||jobActive||extra.diagnosticLoading||!extra.diagnosticAlias||(extra.diagnosticAll?extra.diagnosticEndpoints.filter(compatibleEndpoint).length:extra.diagnosticCandidates.length)<1||(extra.diagnosticAll?extra.diagnosticEndpoints.filter(compatibleEndpoint).length:extra.diagnosticCandidates.length)>100),btn("Cancel test",cancelDiagnostic,false,!fresh||!compatible||!jobActive||job?.state==="cancelling")),
+  h("p",{className:"hid-note"},"Test up to 100 compatible servers at a time. Narrow the test pool for larger subscriptions."),
+  h("details",{className:"hid-pool"},h("summary",null,"Test pool · "+(extra.diagnosticAll?"All compatible servers":extra.diagnosticCandidates.length+" selected")),
+   h("label",{className:"hid-check"},h("input",{type:"checkbox",checked:extra.diagnosticAll,disabled:!!busy||jobActive||extra.diagnosticLoading,onChange:event=>changeExtra({diagnosticAll:event.target.checked,diagnosticCandidates:event.target.checked?[]:extra.diagnosticEndpoints.filter(compatibleEndpoint).map(item=>item.id)})}),"Test all compatible servers"),
+   h("div",{className:"hid-pool-options"},...extra.diagnosticEndpoints.map(item=>h("label",{key:item.id},h("input",{type:"checkbox","aria-label":"Test "+item.name,checked:compatibleEndpoint(item)&&(extra.diagnosticAll||extra.diagnosticCandidates.includes(item.id)),disabled:!!busy||jobActive||!compatibleEndpoint(item),onChange:event=>{const current=extraState.current,list=current.diagnosticAll?current.diagnosticEndpoints.filter(compatibleEndpoint).map(endpoint=>endpoint.id):current.diagnosticCandidates;changeExtra({diagnosticAll:false,diagnosticCandidates:event.target.checked?[...new Set([...list,item.id])]:list.filter(id=>id!==item.id)})}}),item.name,h("small",null,compatibleEndpoint(item)?item.protocol:item.reason||"Unsupported"))))),
+  extra.diagnosticError&&h("p",{className:"hid-alert",role:"alert"},extra.diagnosticError),h("p",{className:"hid-feedback",role:"status"},diagnosticStatus),job?.error_code&&h("p",{className:"hid-alert"},String(job.error_code).replace(/_/g," ")),
+  h("div",{className:"hid-table-scroll"},h("table",{className:"hid-table"},h("thead",null,h("tr",null,...["Server","Protocol","Status","Latency","Samples","Details"].map(label=>h("th",{key:label},label)))),h("tbody",null,...jobResults.map(item=>h("tr",{key:item.endpoint_id||item.id,"data-result":item.endpoint_id||item.id},
+   h("td",null,item.name),h("td",null,item.protocol),h("td",null,{queued:"Queued",checking:"Checking…",healthy:"Healthy",failed:"Failed",cancelled:"Cancelled",skipped:"Skipped"}[item.state]||"Unavailable"),h("td",null,item.healthy&&Number.isFinite(item.latency_ms)?item.latency_ms+" ms":"—"),h("td",null,(item.success_count||0)+" / "+(item.requested_samples||item.sample_count||3)),h("td",null,item.error_code?String(item.error_code).replace(/_/g," "):"—")))))));
+ const settingsDraft=extra.settingsDraft;
+ const settings=h("div",{className:"hid-stack",style:{maxWidth:800}},h("section",{className:"hid-section"},h("h3",null,"Health checks"),h("p",{className:"hid-note"},"These settings control connection monitoring and automatic server selection."),
+  extra.settingsError&&h("p",{className:"hid-alert",role:"alert"},extra.settingsError),
+  settingsDraft?h(React.Fragment,null,field("Health check URL",h(Input,{type:"url",value:settingsDraft.health_url,autoComplete:"off",disabled:!!busy||extra.settingsLoading,onChange:event=>changeExtra({settingsDraft:{...extraState.current.settingsDraft,health_url:event?.target?event.target.value:String(event)}})})),
+   h("div",{className:"hid-settings-grid"},...[ ["Check interval (seconds)","health_interval",5,120],["Timeout (seconds)","health_timeout",2,30],["Failures before switching","failure_threshold",1,10],["Switch cooldown (seconds)","failover_cooldown",15,600] ].map(([label,key,min,max])=>h("div",{key},field(label,h(Input,{type:"number",value:settingsDraft[key],min,max,disabled:!!busy||extra.settingsLoading,onChange:event=>changeExtra({settingsDraft:{...extraState.current.settingsDraft,[key]:event?.target?event.target.value:String(event)}})})),h("small",{className:"hid-muted"},min+"–"+max)))),
+   h("p",{className:"hid-note"},"A cooldown prevents repeated switches while a new server settles. Manual connections keep their selected server.")):
+   h("p",{className:"hid-note"},extra.settingsLoading?"Loading settings…":"Settings are unavailable."),
+  h("div",{className:"hid-actions"},btn("Reload settings",()=>loadSettings(true),false,extra.settingsLoading),btn("Save settings",saveSettings,true,!fresh||!compatible||!settingsDraft||extra.settingsLoading))),
+  h("section",{className:"hid-section"},h("h3",null,"About"),details([["Release channel","Beta"],["Interface version",UI_VERSION],["Backend version",data?.version],["Hiddify Core",extra.settings?.core_version],["UniFi API",data?.network_api_available?"Available":"Unavailable"],["Native interface",data?.native_ui?.state||"Unavailable"],["Status updates",fresh?"Current · every 3 seconds":"Unavailable"]]),h("p",{className:"hid-note"},"Hiddify UniFi connects subscription servers to native UniFi VPN profiles and policy-based routing.")));
  return h("div",{"data-hid-panel":""},h("style",null,CSS),
-  h("div",{className:"hid-head"},h("div",null,h("h2",null,"Hiddify Client"),h("p",{className:"hid-muted"},"Native VPN connections")),
-   h("div",{className:"hid-actions"},btn("Refresh",()=>tab==="policies"?loadPolicies():refresh(),false,tab==="policies"&&(policy.loading||!!policy.preview)),btn("Add connection",()=>open(),true,!available))),
-  h("div",{className:"hid-tabs",role:"tablist","aria-label":"Hiddify"},["connections","subscriptions","policies","diagnostics"].map(value=>h("button",{key:value,type:"button",role:"tab","aria-selected":tab===value,disabled:!!busy,onClick:()=>selectTab(value)},value[0].toUpperCase()+value.slice(1)))),
+  h("div",{className:"hid-head"},h("div",null,h("h2",null,"Hiddify Client",h("span",{className:"hid-beta"},"Beta")),h("p",{className:"hid-muted"},"Native VPN connections")),
+   h("div",{className:"hid-actions"},btn("Add connection",()=>open(),true,!available),h("button",{type:"button",className:"hid-gear","aria-label":"Settings",title:"Settings","aria-pressed":tab==="settings",disabled:!!busy,onClick:()=>selectTab(tab==="settings"?"connections":"settings")},"⚙"))),
+  h("div",{className:"hid-tabs",role:"tablist","aria-label":"Hiddify"},["connections","subscriptions","events","policies","diagnostics"].map(value=>h("button",{key:value,type:"button",role:"tab","aria-selected":tab===value,disabled:!!busy,onClick:()=>selectTab(value)},value[0].toUpperCase()+value.slice(1)))),
   data&&!compatible&&h("p",{className:"hid-alert",role:"alert"},"The interface and backend need the same application update. Complete the update and reload this page."),
   readError&&h("p",{className:"hid-alert",role:"alert"},readError),error&&h("p",{className:"hid-alert",role:"alert"},error),
   (busy||notice)&&h("p",{className:"hid-feedback",role:"status"},busy||notice),
-  tab==="connections"?connections:tab==="subscriptions"?subscriptions:tab==="policies"?policies:diagnostics);
+  tab==="connections"?connections:tab==="subscriptions"?subscriptions:tab==="events"?events:tab==="policies"?policies:tab==="settings"?settings:diagnostics);
 }

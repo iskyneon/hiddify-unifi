@@ -10,6 +10,7 @@ from unittest.mock import patch
 from hiddify_unifi.subscriptions import (
     SubscriptionError, SubscriptionStore, check_alias, check_url,
     endpoints_from_config, parse_with_core,
+    record_revision,
 )
 
 PROFILES = [{"id": "01", "name": "Netherlands", "protocol": "vless"}]
@@ -48,6 +49,81 @@ class SubscriptionTests(unittest.TestCase):
         self.assertEqual(self.store.config_path("prod").read_bytes(), before)
         self.assertEqual(self.store.show("prod")["sha256"],
                          __import__("hashlib").sha256(before).hexdigest())
+
+    def test_edit_name_keeps_secret_and_stale_editor_cannot_replace(self):
+        first = self.store.add("prod", "https://sub.example.org/secret", "First name")
+        before = self.store.config_path("prod").read_bytes()
+        edited = self.store.update("prod", "New name", expected_revision=record_revision(first))
+        self.assertEqual(edited["name"], "New name")
+        self.assertEqual(self.store.config_path("prod").read_bytes(), before)
+        self.assertNotIn("secret", json.dumps(edited))
+        with self.assertRaisesRegex(SubscriptionError, "another session"):
+            self.store.update("prod", "Stale name", expected_revision=record_revision(first))
+        self.responses.append(b"new content")
+        refreshed = self.store.refresh("prod")
+        self.assertEqual(refreshed["name"], "New name")
+        with self.assertRaisesRegex(SubscriptionError, "another session"):
+            self.store.remove("prod", expected_revision=record_revision(edited))
+
+    def test_replacement_is_atomic_when_registry_write_fails(self):
+        from hiddify_unifi.subscriptions import atomic_write
+        first = self.store.add("prod", "https://sub.example.org/old-secret")
+        before = self.store.config_path("prod").read_bytes()
+        self.responses.append(b"new content")
+        def fail_index(path, content):
+            if path.name == "index.json":
+                raise OSError("disk write failed")
+            return atomic_write(path, content)
+        with patch("hiddify_unifi.subscriptions.atomic_write", side_effect=fail_index), self.assertRaises(OSError):
+            self.store.update("prod", "Replacement", "https://sub.example.org/new-secret", expected_revision=record_revision(first))
+        self.assertEqual(self.store.config_path("prod").read_bytes(), before)
+        self.assertEqual(self.store.show("prod"), first)
+        self.assertEqual(len(list((self.root / "subscriptions").iterdir())), 3)
+
+    def test_post_commit_failure_never_deletes_the_live_generation(self):
+        from hiddify_unifi.subscriptions import atomic_write
+        for unavailable_readback in (False, True):
+            with self.subTest(unavailable_readback=unavailable_readback):
+                alias = "prod" + str(int(unavailable_readback))
+                self.store.fetcher = lambda _: b"old content"
+                first = self.store.add(alias, "https://sub.example.org/old-secret")
+                self.store.fetcher = lambda _: b"new content"
+                committed = False
+                read_index = self.store._index
+                def index():
+                    if committed and unavailable_readback:
+                        raise SubscriptionError("Subscription registry is invalid")
+                    return read_index()
+                def fail_after_replace(path, content):
+                    nonlocal committed
+                    atomic_write(path, content)
+                    if path.name == "index.json":
+                        committed = True
+                        raise OSError("metadata update failed after registry replacement")
+                with patch.object(self.store, "_index", side_effect=index), patch(
+                        "hiddify_unifi.subscriptions.atomic_write", side_effect=fail_after_replace), self.assertRaises(OSError):
+                    self.store.update(alias, "Replacement", "https://sub.example.org/new-secret",
+                                      expected_revision=record_revision(first))
+                current = self.store.show(alias)
+                self.assertNotEqual(current["revision"], first["revision"])
+                self.assertEqual(self.store.config_path(alias).read_bytes(), b"new content")
+                url, _ = self.store._files(alias, current)
+                self.assertEqual(url.read_text(), "https://sub.example.org/new-secret")
+
+    def test_legacy_storage_remains_readable_and_migrates_on_refresh(self):
+        import hashlib
+        path = self.root / "subscriptions"
+        path.mkdir()
+        (path / "legacy.url").write_text("https://sub.example.org/old-secret")
+        (path / "legacy.sub").write_bytes(b"old content")
+        (path / "index.json").write_text(json.dumps({"schema": 1, "items": {"legacy": {
+            "sha256": hashlib.sha256(b"old content").hexdigest(), "count": 1,
+            "updated_utc": "2026-01-01T00:00:00+00:00", "endpoints": PROFILES}}}))
+        self.assertEqual(self.store.config_path("legacy").read_bytes(), b"old content")
+        record = self.store.refresh("legacy")
+        self.assertIn("storage_revision", record)
+        self.assertFalse((path / "legacy.url").exists())
+        self.assertEqual(self.store.config_path("legacy").read_bytes(), b"vless://example")
 
     def test_duplicate_and_invalid_alias(self):
         self.store.add("one", "https://sub.example.org/sub")

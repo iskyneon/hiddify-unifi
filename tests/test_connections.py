@@ -11,6 +11,7 @@ from hiddify_unifi.bridge import configs
 from hiddify_unifi.endpoint import OWNER as IDENTITY_OWNER
 from hiddify_unifi.engine import slot_spec
 from hiddify_unifi.unifi_api import UniFiRejectedError
+from hiddify_unifi.subscriptions import SubscriptionStore
 
 A, B = "a" * 16, "b" * 16
 
@@ -101,6 +102,8 @@ class FakeRuntime:
         self.exit_after_probe = False
         self.probe_hook = None
         self.local_available = True
+        self.endpoint_health = {}
+        self.starts = {}
 
     def active(self, slot):
         return slot in self.running
@@ -110,8 +113,15 @@ class FakeRuntime:
         config = json.loads((self.root / "managed" / str(slot) / "core.json").read_bytes())
         if config["selected"] == self.fail_endpoint:
             raise managed.ConnectionError("Core failed to start")
+        if slot not in self.running:
+            self.starts[slot] = self.starts.get(slot, 0) + 1
         self.running.add(slot)
         return slot
+
+    def engine_state(self, slot, *, expected_pid):
+        if expected_pid != slot or slot not in self.running:
+            raise managed.ConnectionError("Managed engine process could not be verified")
+        return {"engine_pid": slot, "engine_start": f"fake-{slot}-{self.starts[slot]}"}
 
     def ensure_local_listener(self, slot, *, expected_pid=None):
         from hiddify_unifi.connection_runtime import LocalWireGuardUnavailable
@@ -135,8 +145,29 @@ class FakeRuntime:
             self.probe_hook()
         if self.exit_after_probe:
             self.running.clear()
-        return {"healthy": self.healthy, "public_ip": "203.0.113.8" if self.healthy else None,
-                "latency_ms": 19 if self.healthy else None}
+        selected = json.loads((self.root / "managed" / str(port - 53100) / "core.json").read_bytes())["selected"]
+        healthy = self.endpoint_health.get(selected, self.healthy)
+        return {"healthy": healthy, "public_ip": "203.0.113.8" if healthy else None,
+                "latency_ms": 19 if healthy else None}
+
+
+class FakeScanner:
+    def __init__(self, root, winner=A):
+        self.root, self.winner, self.calls, self.hook = root, winner, [], None
+        SubscriptionStore(root, fetcher=lambda _: b"saved-source",
+                          parser=lambda _: [{"id": A, "name": "A", "protocol": "vless"},
+                                            {"id": B, "name": "B", "protocol": "vless"}]).add(
+                              "main", "https://example.org/subscription")
+
+    def scan(self, alias, candidate_ids=None, exclude_ids=None, **options):
+        self.calls.append((alias, list(candidate_ids or []), list(exclude_ids or [])))
+        path = SubscriptionStore(self.root).config_path(alias)
+        digest = managed.sha(path.read_bytes())
+        if self.hook:
+            self.hook()
+        ranked = [] if self.winner is None or self.winner in (exclude_ids or []) else [
+            {"endpoint_id": self.winner, "healthy": True, "latency_ms": 10, "public_ip": None}]
+        return {"ranked": ranked, "subscription_sha256": digest, "cancelled": False}
 
 
 class ManagedConnectionsTests(unittest.TestCase):
@@ -174,6 +205,92 @@ class ManagedConnectionsTests(unittest.TestCase):
         self.assertFalse(self.api.items[0]["enabled"])
         self.assertFalse(self.runtime.running)
         self.assertIn(("probe", 53101), self.runtime.calls)
+
+    def test_automatic_create_selects_real_healthy_id_before_native_provisioning(self):
+        scanner = FakeScanner(self.root, B)
+        self.manager.scanner = scanner
+        row = self.manager.create("Automatic VPN", "main", "", True,
+                                  selection_mode="automatic", candidate_ids=[A, B])
+        self.assertEqual(row["endpoint_id"], B)
+        self.assertEqual(row["selection_mode"], "automatic")
+        self.assertFalse(row["failover_active"])
+        self.assertEqual(scanner.calls, [("main", [A, B], [])])
+        self.assertEqual(len(self.api.items), 1)
+
+    def test_disabled_automatic_stages_without_probe_and_connect_rescans(self):
+        self.manager.scanner = FakeScanner(self.root, B)
+        row = self.manager.create("Automatic VPN", "main", A, False, selection_mode="automatic")
+        before = managed.read_record(self.root, 1)
+        identity = (self.root / "managed/1/identity.json").read_bytes()
+        native = (self.root / "managed/1/native-client.conf").read_bytes()
+        self.assertFalse(any(call[0] == "probe" for call in self.runtime.calls))
+        self.assertFalse(self.manager.scanner.calls)
+        self.assertIsNone(row["health_checked"])
+        row = self.manager.set_enabled(1, True)
+        self.assertEqual(row["endpoint_id"], B)
+        self.assertEqual(row["network_id"], before["network_id"])
+        self.assertEqual((self.root / "managed/1/identity.json").read_bytes(), identity)
+        self.assertEqual((self.root / "managed/1/native-client.conf").read_bytes(), native)
+        self.assertEqual(len(self.manager.scanner.calls), 1)
+
+    def test_disabled_automatic_rejects_an_oversized_pool_before_reservation(self):
+        candidates = [A] + [f"{index:016x}" for index in range(100)]
+        with self.assertRaisesRegex(managed.ConnectionError, "at most 100"):
+            self.manager.create("Automatic VPN", "main", A, False,
+                                selection_mode="automatic", candidate_ids=candidates)
+        self.assertFalse(self.api.calls)
+        self.assertFalse(self.runtime.calls)
+        self.assertFalse((self.root / "managed/1").exists())
+
+    def test_auto_selection_rejects_stale_subscription_and_unhealthy_candidates_before_post(self):
+        scanner = FakeScanner(self.root, None)
+        self.manager.scanner = scanner
+        with self.assertRaisesRegex(managed.ConnectionError, "No healthy"):
+            self.manager.create("Automatic VPN", "main", "", True, selection_mode="automatic")
+        self.assertFalse(self.api.calls)
+        scanner.winner = B
+        scanner.hook = lambda: SubscriptionStore(self.root).config_path("main").write_bytes(b"changed-source")
+        with self.assertRaisesRegex(managed.ConnectionError, "subscription changed"):
+            self.manager.create("Automatic VPN", "main", "", True, selection_mode="automatic")
+        self.assertFalse(self.api.calls)
+        self.assertFalse((self.root / "managed/1").exists())
+
+    def test_initial_candidate_scan_allows_stopping_another_connection(self):
+        self.create()
+        scanner = FakeScanner(self.root, B)
+        self.manager.scanner = scanner
+        scanner.hook = lambda: self.manager.set_enabled(1, False)
+        row = self.manager.create("Automatic VPN", "main", "", True, selection_mode="automatic")
+        self.assertEqual(row["slot"], 2)
+        self.assertEqual(row["endpoint_id"], B)
+        self.assertFalse(self.api.items[0]["enabled"])
+        self.assertNotIn(1, self.runtime.running)
+
+    def test_connect_scan_is_cancelled_by_a_newer_stop_on_the_same_record(self):
+        scanner = FakeScanner(self.root, B)
+        self.manager.scanner = scanner
+        self.manager.create("Automatic VPN", "main", A, False, selection_mode="automatic")
+        before = (self.root / "managed/1/core.json").read_bytes()
+        scanner.hook = lambda: self.manager.set_enabled(1, False)
+        with self.assertRaisesRegex(managed.ConnectionError, "cancelled"):
+            self.manager.set_enabled(1, True)
+        self.assertFalse(self.api.items[0]["enabled"])
+        self.assertFalse(self.runtime.running)
+        self.assertFalse(any(call[0] == "update" and call[-1] is True for call in self.api.calls))
+        self.assertEqual((self.root / "managed/1/core.json").read_bytes(), before)
+
+    def test_native_stop_during_connect_scan_is_not_overwritten(self):
+        scanner = FakeScanner(self.root, A)
+        self.manager.scanner = scanner
+        self.manager.create("Automatic VPN", "main", "", True, selection_mode="automatic")
+        before = (self.root / "managed/1/core.json").read_bytes()
+        scanner.winner = B
+        scanner.hook = lambda: self.api.items[0].update(enabled=False)
+        with self.assertRaisesRegex(managed.ConnectionError, "native connection changed"):
+            self.manager.set_enabled(1, True)
+        self.assertFalse(self.api.items[0]["enabled"])
+        self.assertEqual(self.api.calls, [("create",)])
+        self.assertEqual((self.root / "managed/1/core.json").read_bytes(), before)
 
     def test_connect_reports_provisioning_during_native_peer_gap_then_online(self):
         from hiddify_unifi.connection_runtime import ConnectionRuntime

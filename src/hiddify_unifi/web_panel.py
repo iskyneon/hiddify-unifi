@@ -20,18 +20,20 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from . import __version__
+from . import __version__, __channel__, __core_version__, settings, telemetry
 from .engine import stage_engine_config, EngineConfigError
 from .bridge import stage_bridge, BridgeError
 from .binding import BindingError
 from .native_dataplane import NativeDataplane, DataplaneError
 from .native_ui_sync import status as native_ui_status
-from .subscriptions import SubscriptionStore, SubscriptionError
+from .subscriptions import SubscriptionStore, SubscriptionError, public_subscription
 from .client_runtime import TestClient, ClientError
 from .unifi_api import LocalUniFiAPI, UniFiAPIError, valid_object_id
 from .unifi_pilot import NativePilot, ProvisionError
-from .connections import ConnectionManager, ConnectionError
+from .connections import ConnectionManager, ConnectionError, locked, records
 from .endpoint import EndpointError
+from .candidates import CandidateError
+from .diagnostics import DiagnosticError
 
 SOCKET_PATH = Path("/run/hiddify-unifi-panel/admin.sock")
 ROOT = Path("/data/hiddify-native")
@@ -99,11 +101,7 @@ class StateProvider:
         except (OSError, ValueError):
             targets = []
         try:
-            subscriptions = [
-                {"alias": s["alias"], "count": s["count"],
-                 "updated_utc": s["updated_utc"]}
-                for s in SubscriptionStore(self.root).list()
-            ]
+            subscriptions = [public_subscription(s) for s in SubscriptionStore(self.root).list()]
         except (OSError, ValueError, KeyError, TypeError):
             subscriptions = []
         # Asset hashing is a diagnostic, not part of the 3-second connection
@@ -119,9 +117,13 @@ class StateProvider:
                 self._ui_checked = time.monotonic()
             native_ui = self._ui_state
         connections = ConnectionManager(self.root, api).list()
+        for subscription in subscriptions:
+            subscription["used_by"] = [{"connection_id": row.get("connection_id"), "name": row.get("name", "Connection")}
+                                       for row in connections if row.get("alias") == subscription["alias"]]
         return {
             "connections": connections,
             "version": __version__,
+            "channel": __channel__,
             "mode": "native-connections",
             "site": "default",
             "native_ui": native_ui,
@@ -143,7 +145,9 @@ class StateProvider:
             "/connections/enable": {"slot", "connection_id", "enabled"},
             "/connections/delete": {"slot", "connection_id"},
         }
-        if not isinstance(data, dict) or path not in fields or set(data) != fields[path]:
+        optional = {"selection_mode", "candidate_ids"} if path in ("/connections/create", "/connections/update") else set()
+        if (not isinstance(data, dict) or path not in fields
+                or not fields[path] <= set(data) or set(data) - fields[path] - optional):
             raise PanelError("Invalid connection operation or parameters")
         if "slot" in data and (type(data["slot"]) is not int or not 1 <= data["slot"] <= 4):
             raise PanelError("Select a saved connection")
@@ -153,14 +157,56 @@ class StateProvider:
         if "enabled" in data and type(data["enabled"]) is not bool:
             raise PanelError("Choose whether to enable the connection")
         manager = ConnectionManager(self.root, LocalUniFiAPI(owner))
+        selection = {key: data[key] for key in optional if key in data}
         if path == "/connections/create":
-            return manager.create(data["name"], data["alias"], data["endpoint_id"], data["enabled"])
+            return manager.create(data["name"], data["alias"], data["endpoint_id"], data["enabled"], **selection)
         if path == "/connections/update":
             return manager.update(data["slot"], data["name"], data["alias"],
-                                  data["endpoint_id"], data["enabled"], expected_id=data["connection_id"])
+                                  data["endpoint_id"], data["enabled"], expected_id=data["connection_id"], **selection)
         if path == "/connections/enable":
             return manager.set_enabled(data["slot"], data["enabled"], expected_id=data["connection_id"])
         return manager.delete(data["slot"], expected_id=data["connection_id"])
+
+    def beta_action(self, owner: dict, path: str, data: dict):
+        """Authenticated settings, observed history and isolated probe jobs."""
+        from .diagnostics import DiagnosticJobs
+        fields = {
+            "/settings/get": set(), "/settings/update": {"revision", "settings"},
+            "/events/list": set(), "/history": {"hours"},
+            "/diagnostics/start": {"alias"}, "/diagnostics/status": set(),
+            "/diagnostics/cancel": {"job_id"},
+        }
+        optional = {"/events/list": {"limit"}, "/diagnostics/start": {"candidate_ids"},
+                    "/diagnostics/status": {"job_id"}}.get(path, set())
+        if (not isinstance(data, dict) or path not in fields
+                or not fields[path] <= set(data) or set(data) - fields[path] - optional):
+            raise PanelError("Invalid settings or diagnostics operation")
+        if path.startswith("/settings/"):
+            if path == "/settings/update":
+                result = settings.update(self.root, data["settings"], data["revision"])
+                self._event("settings", "Health and automatic recovery settings were updated")
+            else:
+                result = settings.snapshot(self.root)
+            return {"version": __version__, "channel": __channel__, "core_version": __core_version__, **result}
+        if path == "/events/list":
+            return telemetry.events(self.root, data.get("limit", 100))
+        if path == "/history":
+            with locked(self.root):
+                current = records(self.root)
+            return telemetry.history(self.root, data["hours"], current=current)
+        jobs = DiagnosticJobs(self.root)
+        if path == "/diagnostics/start":
+            return jobs.start(data["alias"], data.get("candidate_ids", []))
+        if path == "/diagnostics/cancel":
+            return jobs.cancel(data["job_id"])
+        return jobs.status(data.get("job_id"))
+
+    def _event(self, kind, message):
+        try:
+            telemetry.event(self.root, None, kind, message)
+        except Exception:
+            # Logging must not turn a committed operation into a retry.
+            pass
 
     def plan(self, owner: dict, data: dict) -> dict:
         if not isinstance(data, dict) or set(data) != {
@@ -262,17 +308,32 @@ class StateProvider:
         fields = {
             "/subscription/add": {"alias", "url"},
             "/subscription/refresh": {"alias"},
+            "/subscription/update": {"alias", "name", "url", "revision"},
+            "/subscription/delete": {"alias", "revision"},
             "/endpoints": {"alias"},
             "/client/start": {"alias", "endpoint_id"},
             "/client/stop": set(),
             "/client/test": set(),
         }
-        if path not in fields or set(data) != fields[path]:
+        optional = {"name"} if path == "/subscription/add" else set()
+        if path not in fields or not fields[path] <= set(data) or set(data) - fields[path] - optional:
             raise PanelError("Invalid client operation or parameters")
         if path == "/subscription/add":
-            return self.client.add(data["alias"], data["url"])
+            result = self.client.add(data["alias"], data["url"], data.get("name"))
+            self._event("subscription", "A subscription was added")
+            return result
         if path == "/subscription/refresh":
-            return self.client.refresh(data["alias"])
+            result = self.client.refresh(data["alias"])
+            self._event("subscription", "A subscription was refreshed")
+            return result
+        if path == "/subscription/update":
+            result = self.client.update_subscription(data["alias"], data["name"], data["url"], data["revision"])
+            self._event("subscription", "A subscription was updated")
+            return result
+        if path == "/subscription/delete":
+            result = self.client.delete_subscription(data["alias"], data["revision"])
+            self._event("subscription", "An unused subscription was deleted")
+            return result
         if path == "/endpoints":
             return {"endpoints": self.client.endpoints(data["alias"])}
         if path == "/client/start":
@@ -359,15 +420,19 @@ def make_handler(provider: StateProvider):
             if owner is None:
                 return self.reply({"error": "UniFi administrator session required"}, 403)
             paths = {"/plan", "/subscription/add", "/subscription/refresh",
+                     "/subscription/update", "/subscription/delete",
                      "/endpoints", "/client/start", "/client/stop", "/client/test",
                      "/native/stage", "/native/plan", "/native/provision-disabled",
                      "/native/inspect", "/native/rollback-disabled",
                      "/connections/create", "/connections/update",
-                     "/connections/enable", "/connections/delete"}
+                     "/connections/enable", "/connections/delete",
+                     "/settings/get", "/settings/update", "/events/list", "/history",
+                     "/diagnostics/start", "/diagnostics/status", "/diagnostics/cancel"}
             if self.path not in paths:
                 return self.reply({"error": "Not found"}, 404)
-            if self.path.startswith(("/native/", "/connections/")) and not _same_origin(self):
-                return self.reply({"error": "Native UniFi operation requires same-origin admin session"}, 403)
+            if (self.path.startswith(("/native/", "/connections/", "/subscription/", "/settings/", "/events/", "/diagnostics/"))
+                    or self.path == "/history") and not _same_origin(self):
+                return self.reply({"error": "This operation requires a same-origin UniFi admin session"}, 403)
             expected = self.headers.get("X-Expected-Csrf-Token", "")
             provided = self.headers.get("X-Provided-Csrf-Token", "")
             if not expected or not hmac.compare_digest(expected, provided):
@@ -387,12 +452,17 @@ def make_handler(provider: StateProvider):
                     result = provider.native_action(owner, self.path, data)
                 elif self.path.startswith("/connections/"):
                     result = provider.connection_action(owner, self.path, data)
+                elif self.path.startswith(("/settings/", "/events/", "/diagnostics/")) or self.path == "/history":
+                    result = provider.beta_action(owner, self.path, data)
                 else:
                     result = provider.client_action(owner, self.path, data)
+                if len(json.dumps(result, ensure_ascii=False).encode()) > MAX_STATE:
+                    raise PanelError("The result is too large; select fewer candidates")
                 return self.reply(result)
             except (PanelError, ProvisionError, UniFiAPIError, ClientError,
                     SubscriptionError, EngineConfigError, BindingError,
-                    BridgeError, DataplaneError, ConnectionError, EndpointError) as exc:
+                    BridgeError, DataplaneError, ConnectionError, EndpointError, settings.SettingsError,
+                    CandidateError, DiagnosticError) as exc:
                 return self.reply({"error": str(exc)}, 400)
             except (ValueError, KeyError, TypeError):
                 return self.reply({"error": "Invalid JSON request"}, 400)

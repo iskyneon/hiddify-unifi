@@ -85,28 +85,22 @@ def new_identity(slot: int, generator: Callable | None = None) -> dict:
     }, slot)
 
 
-def render(parsed: object, endpoint_id: str, slot: int, identity: dict) -> dict:
-    """Render the production configuration; usable unchanged by the live test.
+def render_proxy(parsed: object, endpoint_id: str, health_port: int) -> dict:
+    """Render one real proxy with the same DNS/egress policy as managed VPNs.
 
-    All IPv4 source addresses are allowed for the *one authenticated peer*.
-    UniFi may preserve a forwarded LAN source or translate it to the native
-    WireGuard address; both use this same cryptographic peer and return path.
-    No IPv6 route is advertised to the native client in this implementation.
+    This loopback-only form has no WireGuard endpoint or TUN and can therefore
+    run as a temporary candidate check without touching an active connection.
     """
-    spec = _slot(slot)
-    identity = validate_identity(identity, slot)
-    if not isinstance(endpoint_id, str) or not re.fullmatch(r"[a-f0-9]{16}", endpoint_id):
-        raise EndpointError("Invalid selected server identity")
+    if (type(health_port) is not int or not 1024 <= health_port <= 65535
+            or not isinstance(endpoint_id, str)
+            or not re.fullmatch(r"[a-f0-9]{16}", endpoint_id)):
+        raise EndpointError("Invalid proxy probe identity or local port")
     try:
-        selected = render_core_config(parsed, endpoint_id, slot)["outbounds"][0]
-        name, protocol = selected["tag"], selected["type"]
-        selected["tag"] = PROXY_TAG
-        native, _ = configs(slot,
-                            (identity["client_private_key"], identity["client_public_key"]),
-                            (identity["bridge_private_key"], identity["bridge_public_key"]))
-        native = native.replace(f"MTU = {TUN_MTU}\n", f"DNS = 1.1.1.1\nMTU = {TUN_MTU}\n")
-    except (EngineConfigError, BridgeError) as exc:
+        selected = render_core_config(parsed, endpoint_id, 1)["outbounds"][0]
+    except EngineConfigError as exc:
         raise EndpointError(str(exc)) from exc
+    name, protocol = selected["tag"], selected["type"]
+    selected["tag"] = PROXY_TAG
     if selected.get("network_strategy") is not None or selected.get("network_type"):
         raise EndpointError("Managed connections do not support per-proxy network selection")
     selected.update(KERNEL_BIND_ADDRESSES)
@@ -114,17 +108,8 @@ def render(parsed: object, endpoint_id: str, slot: int, identity: dict) -> dict:
     transport_name = transport.get("type", "tcp") if isinstance(transport, dict) else "tcp"
     if not isinstance(transport_name, str) or not re.fullmatch(r"[a-zA-Z0-9]{1,24}", transport_name):
         transport_name = "other"
-    health_port = 53100 + slot
     config = {
         "log": {"level": "warn", "timestamp": True},
-        "endpoints": [{
-            "type": "wireguard", "tag": WG_TAG, "system": False,
-            "address": [spec["bridge_ip"] + "/32"], "mtu": TUN_MTU,
-            "private_key": identity["bridge_private_key"],
-            "listen_port": spec["bridge_port"], "bind_interface": "lo",
-            "peers": [{"public_key": identity["client_public_key"],
-                       "allowed_ips": ["0.0.0.0/0"]}],
-        }],
         "inbounds": [{"type": "mixed", "tag": HEALTH_TAG,
                       "listen": "127.0.0.1", "listen_port": health_port}],
         "outbounds": [selected],
@@ -135,29 +120,54 @@ def render(parsed: object, endpoint_id: str, slot: int, identity: dict) -> dict:
             "default_domain_resolver": {"server": DNS_TAG},
             "rules": [
                 {"ip_version": 6, "action": "reject"},
-                {"ip_cidr": [spec["bridge_ip"] + "/32", "127.0.0.0/8"],
-                 "action": "reject"},
+                {"ip_cidr": ["127.0.0.0/8"], "action": "reject"},
             ],
             "final": PROXY_TAG,
         },
     }
-    # In the pinned Core, an endpoint's own address is rewritten to loopback
-    # before ordinary routing. Reject both forms and never register a host TUN
-    # HostPort, which would give JudgeHostFlow a separate host forwarding path.
-    # Its Linux network monitor only considers a main-table default route and
-    # otherwise pauses WireGuard, even when policy routing provides working WAN
-    # access. Use loopback availability for this local listener. Explicit
-    # wildcard binds override that global interface default for BOTH the proxy
-    # and system DNS, preserving ordinary kernel routing for their sockets.
+    # The pinned monitor only recognizes main-table defaults. Loopback keeps
+    # the local listener available on UniFi policy routing. Explicit wildcard
+    # binds make BOTH the proxy and system DNS use ordinary kernel routing.
     try:
         payload = config_bytes(config)
     except EngineConfigError as exc:
         raise EndpointError("Managed connection configuration is too large") from exc
-    metadata = {
-        "slot": slot, "endpoint_id": endpoint_id, "name": name,
-        "protocol": protocol, "transport": transport_name,
-        "health_port": health_port, "bridge_port": spec["bridge_port"],
-    }
+    return {"config": payload, "health_port": health_port,
+            "metadata": {"endpoint_id": endpoint_id, "name": name,
+                         "protocol": protocol, "transport": transport_name,
+                         "health_port": health_port}}
+
+
+def render(parsed: object, endpoint_id: str, slot: int, identity: dict) -> dict:
+    """Add the stable native WireGuard identity to the common proxy renderer."""
+    spec = _slot(slot)
+    identity = validate_identity(identity, slot)
+    health_port = 53100 + slot
+    proxy = render_proxy(parsed, endpoint_id, health_port)
+    try:
+        native, _ = configs(slot,
+                            (identity["client_private_key"], identity["client_public_key"]),
+                            (identity["bridge_private_key"], identity["bridge_public_key"]))
+        native = native.replace(f"MTU = {TUN_MTU}\n", f"DNS = 1.1.1.1\nMTU = {TUN_MTU}\n")
+    except BridgeError as exc:
+        raise EndpointError(str(exc)) from exc
+    config = json.loads(proxy["config"])
+    config["endpoints"] = [{
+        "type": "wireguard", "tag": WG_TAG, "system": False,
+        "address": [spec["bridge_ip"] + "/32"], "mtu": TUN_MTU,
+        "private_key": identity["bridge_private_key"],
+        "listen_port": spec["bridge_port"], "bind_interface": "lo",
+        "peers": [{"public_key": identity["client_public_key"],
+                   "allowed_ips": ["0.0.0.0/0"]}],
+    }]
+    # A userspace endpoint rewrites its own address to loopback before routing.
+    # Block both forms and never register a host TUN forwarding shortcut.
+    config["route"]["rules"][1]["ip_cidr"].insert(0, spec["bridge_ip"] + "/32")
+    try:
+        payload = config_bytes(config)
+    except EngineConfigError as exc:
+        raise EndpointError("Managed connection configuration is too large") from exc
+    metadata = {**proxy["metadata"], "slot": slot, "bridge_port": spec["bridge_port"]}
     return {"config": payload, "identity": identity, "native_config": native,
             "metadata": metadata, "health_port": health_port}
 

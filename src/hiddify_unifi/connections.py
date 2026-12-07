@@ -11,6 +11,7 @@ import copy
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -56,6 +57,16 @@ def selection(name, alias, endpoint_id, enabled):
     if not isinstance(endpoint_id, str) or not re.fullmatch(r"[a-f0-9]{16}", endpoint_id):
         raise ConnectionError("Select a server from the saved subscription")
     return name.strip(), alias, endpoint_id, enabled
+
+
+def selection_options(mode="manual", candidate_ids=None):
+    candidates = [] if candidate_ids is None else candidate_ids
+    if (mode not in ("manual", "automatic") or not isinstance(candidates, list)
+            or len(candidates) > 100 or any(not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{16}", value)
+                                          for value in candidates)
+            or len(set(candidates)) != len(candidates)):
+        raise ConnectionError("Select manual or automatic mode and at most 100 unique server candidates")
+    return mode, list(candidates)
 
 
 @contextmanager
@@ -122,6 +133,7 @@ def read_record(root: Path, slot: int) -> dict:
               or value.get("health_port") != 53100 + slot):
             raise ValueError()
         selection(value.get("name"), value.get("alias"), value.get("endpoint_id"), value["enabled"])
+        selection_options(value.get("selection_mode", "manual"), value.get("candidate_ids", []))
         return value
     except (OSError, ValueError, TypeError, KeyError) as error:
         raise ConnectionError("Managed connection ownership record is invalid") from error
@@ -225,17 +237,29 @@ def profile_for(record: dict, native: str, networks: list) -> dict | None:
     return own[0] if own else None
 
 
+def fresh_native_handshake(record, now):
+    timestamp = record.get("native_handshake")
+    after = record.get("native_handshake_after", 0)
+    return (record.get("native_handshake_state") == "fresh" and type(timestamp) is int
+            and timestamp > 0 and 0 <= now - timestamp <= HANDSHAKE_MAX_AGE
+            and type(after) is int and 0 <= after <= timestamp)
+
+
 def public(record: dict, policies: list | None = None, now=None) -> dict:
     keys = ("slot", "connection_id", "name", "alias", "endpoint_id", "endpoint_name", "protocol", "network_id", "enabled",
             "state", "message", "public_ip", "latency_ms", "health_checked", "native_verified",
             "native_enabled", "native_available", "native_handshake", "native_handshake_state")
     result = {**{key: record.get(key) for key in keys}, "policies": policies or [], "activation_supported": True}
+    result.update(selection_mode=record.get("selection_mode", "manual"), candidate_ids=record.get("candidate_ids", []),
+                  health_failures=record.get("health_failures", 0), failover_state=record.get("failover_state", "idle"),
+                  last_switch_at=record.get("last_switch_at"), failover_retry_at=record.get("failover_retry_at"),
+                  failover_active=record.get("failover_active") is True)
     now = time.time() if now is None else now
     checked = record.get("health_checked")
-    fresh = type(checked) in (float, int) and 0 <= now - checked <= 45
-    handshake = record.get("native_handshake")
-    local_tunnel = (record.get("native_handshake_state") == "fresh" and type(handshake) is int
-                    and handshake > 0 and 0 <= now - handshake <= HANDSHAKE_MAX_AGE)
+    maximum_age = record.get("health_valid_for", 45)
+    maximum_age = maximum_age if type(maximum_age) is int and 45 <= maximum_age <= 180 else 45
+    fresh = type(checked) in (float, int) and 0 <= now - checked <= maximum_age
+    local_tunnel = fresh_native_handshake(record, now)
     verified = all(record.get(key) is True for key in ("healthy", "native_available", "native_verified", "native_enabled", "enabled"))
     if result["state"] == "online" and not (fresh and verified and local_tunnel):
         result.update(state="unavailable", message="Connection health has not been verified recently")
@@ -253,17 +277,64 @@ def clean_owned(root: Path, record: dict):
 
 class ConnectionManager:
     def __init__(self, root: Path | str, api, *, renderer=None, runtime=None, native_reader=None,
-                 clock=None):
+                 clock=None, scanner=None):
         self.root, self.api = Path(root), api
         if renderer is None:
             from .endpoint import prepare
             renderer = prepare
         if runtime is None:
             from .connection_runtime import SystemRuntime
-            runtime = SystemRuntime()
+            runtime = SystemRuntime(root=self.root)
         self.renderer, self.runtime = renderer, runtime
         self.native_reader = native_reader or query_native_clients_raw
         self.clock = clock or time.time
+        self.scanner = scanner
+
+    def _verify_scan(self, alias, digest):
+        from .subscriptions import SubscriptionStore
+        try:
+            if (not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)
+                    or sha(SubscriptionStore(self.root).config_path(alias).read_bytes()) != digest):
+                raise ValueError()
+        except (OSError, ValueError) as error:
+            raise ConnectionError("The subscription changed during server selection; try again") from error
+
+    def choose_candidate(self, alias, candidate_ids, *, exclude_ids=None, cancelled=None):
+        if cancelled and cancelled():
+            raise ConnectionError("Automatic server selection was cancelled")
+        if self.scanner is None:
+            from .candidates import CandidateScanner
+            self.scanner = CandidateScanner(self.root)
+        try:
+            from .settings import load
+            measured_settings = load(self.root)
+            result = self.scanner.scan(alias, candidate_ids, exclude_ids or [], cancelled=cancelled,
+                                       samples=3, time_budget=80)
+            if load(self.root) != measured_settings:
+                raise ConnectionError("Health settings changed during server selection; try again")
+            if result.get("cancelled") or cancelled and cancelled():
+                raise ConnectionError("Automatic server selection was cancelled")
+            excluded = set(exclude_ids or [])
+            ranked = [row for row in result.get("ranked", []) if row.get("healthy") is True
+                      and isinstance(row.get("endpoint_id"), str) and re.fullmatch(r"[a-f0-9]{16}", row["endpoint_id"])
+                      and row["endpoint_id"] not in excluded
+                      and (not candidate_ids or row["endpoint_id"] in candidate_ids)]
+            if not ranked:
+                raise ConnectionError("No healthy server was found in the selected candidates")
+            self._verify_scan(alias, result.get("subscription_sha256"))
+            return ranked[0]["endpoint_id"], result["subscription_sha256"]
+        except ConnectionError:
+            raise
+        except Exception as error:
+            raise ConnectionError("Automatic server selection could not be completed") from error
+
+    def _selection_cancelled(self, snapshot):
+        try:
+            with locked(self.root):
+                self._current(snapshot)
+            return False
+        except (ConnectionError, OSError):
+            return True
 
     def _inventory(self):
         if self.api is None:
@@ -313,16 +384,46 @@ class ConnectionManager:
             if restart:
                 self.runtime.stop(record["slot"])
             pid = self.runtime.start(record["slot"])
+            engine = self._started(record, pid, restarted=restart)
             result = self.runtime.probe(record["health_port"])
             self.runtime.ensure_local_listener(record["slot"], expected_pid=pid)
             if result.get("healthy") is not True or not self.runtime.active(record["slot"]):
                 raise ConnectionError("The selected server did not pass the remote HTTPS connectivity check")
-            return result
+            return {**result, **engine}
+
+    def _started(self, record, pid, *, restarted=False):
+        """Publish the new process barrier before waiting for a slow probe."""
+        engine = self.runtime.engine_state(record["slot"], expected_pid=pid)
+        token = engine.get("engine_start")
+        if (type(engine.get("engine_pid")) is not int or engine["engine_pid"] <= 0
+                or not isinstance(token, str) or not 1 <= len(token) <= 160):
+            raise ConnectionError("Managed engine process could not be verified")
+        started = engine.get("engine_started_at")
+        now = self.clock()
+        if type(started) not in (int, float) or not math.isfinite(started) or not 0 <= started <= now:
+            started = now
+        with locked(self.root):
+            current = self._current(record)
+            if restarted or current.get("engine_start") != token:
+                current.update(native_handshake_after=math.floor(started), native_handshake=None,
+                               native_handshake_state="pending", state="connecting",
+                               message="Waiting for a fresh native WireGuard handshake")
+            current.update(engine_pid=engine["engine_pid"], engine_start=token)
+            self._save(current)
+            record.update(current)
+        return {"engine_start": token, "engine_pid": engine["engine_pid"]}
 
     def _health(self, record, result):
         record.update(public_ip=result.get("public_ip"), latency_ms=result.get("latency_ms"),
                       health_checked=self.clock(), healthy=result.get("healthy") is True,
-                      engine_error=None)
+                      engine_error=None, health_failures=0)
+
+    def _selection_event(self, record):
+        try:
+            from .telemetry import event
+            event(self.root, record, "selection", "An automatic server candidate was selected and checked", now=self.clock())
+        except Exception:
+            pass  # Valid VPN operations must not depend on telemetry storage.
 
     def _finish(self, record, profile):
         if record.get("cancel_requested"):
@@ -412,13 +513,26 @@ class ConnectionManager:
             raise ConnectionError("Managed connection was not found")
         return result
 
-    def create(self, name, alias, endpoint_id, enabled=True) -> dict:
+    def create(self, name, alias, endpoint_id, enabled=True, *, selection_mode="manual", candidate_ids=None) -> dict:
+        selection_mode, candidate_ids = selection_options(selection_mode, candidate_ids)
+        scan_digest = None
+        if selection_mode == "automatic" and enabled is True:
+            selection(name, alias, endpoint_id or "0" * 16, enabled)
+            self._capacity(self._inventory(), enabled)
+            endpoint_id, scan_digest = self.choose_candidate(alias, candidate_ids)
         with locked(self.root, timeout=0, operation=True):
-            return self._create(name, alias, endpoint_id, enabled)
+            return self._create(name, alias, endpoint_id, enabled, selection_mode, candidate_ids, scan_digest)
 
-    def _create(self, name, alias, endpoint_id, enabled=True) -> dict:
+    def _create(self, name, alias, endpoint_id, enabled=True, selection_mode="manual", candidate_ids=None,
+                scan_digest=None) -> dict:
+        selection_mode, candidate_ids = selection_options(selection_mode, candidate_ids)
         name, alias, endpoint_id, enabled = selection(name, alias, endpoint_id, enabled)
         networks = self._inventory()
+        self._capacity(networks, enabled)
+        if selection_mode == "automatic" and enabled:
+            self._verify_scan(alias, scan_digest)
+        elif selection_mode == "automatic" and candidate_ids and endpoint_id not in candidate_ids:
+            raise ConnectionError("The initial server must belong to the selected candidates")
         try:
             clients = self.native_reader()
             from .native import summarize_clients
@@ -446,15 +560,20 @@ class ConnectionManager:
             record = {"schema": 1, "owner": OWNER, "slot": slot, "generation": 1, "name": name,
                       "connection_id": secrets.token_hex(16),
                       "alias": alias, "endpoint_id": endpoint_id, "enabled": enabled, "network_id": "",
+                      "selection_mode": selection_mode, "candidate_ids": candidate_ids,
+                      "auto_connect_pending": selection_mode == "automatic" and not enabled,
+                      "failover_state": "idle", "health_failures": 0, "failover_active": False,
                       "state": "creating", "message": "Checking the selected server", "created_at": self.clock(),
                       "transaction": {"kind": "create", "post_attempted": False}}
             self._save(record)
         try:
             prepared = self.renderer(self.root, slot, alias, endpoint_id)
+            if scan_digest:
+                self._verify_scan(alias, scan_digest)
             with locked(self.root):
                 self._current(record)
                 self._store_bundle(record, prepared)
-            health = self._probe(record, restart=True)
+            health = self._probe(record, restart=True) if enabled or selection_mode == "manual" else None
             if not enabled:
                 with locked(self.root, slot, timeout=35):
                     self.runtime.stop(slot)
@@ -467,7 +586,10 @@ class ConnectionManager:
                 raise ConnectionError("The native bridge endpoint was reserved by another profile")
             with locked(self.root):
                 self._current(record)
-                self._health(record, health)
+                if health is not None:
+                    self._health(record, health)
+                else:
+                    record.update(healthy=None, health_checked=None, public_ip=None, latency_ms=None)
                 self._save(record, transaction={"kind": "create", "post_attempted": True},
                            message="Creating the native UniFi VPN Client")
         except Exception as error:
@@ -495,6 +617,8 @@ class ConnectionManager:
         try:
             record, profile = self._reconcile(record, self._inventory())
             if profile is not None:
+                if selection_mode == "automatic" and enabled:
+                    self._selection_event(record)
                 return public(record, now=self.clock())
             verified_absent = True
         except Exception:
@@ -537,17 +661,64 @@ class ConnectionManager:
             if not isinstance(expected_id, str) or record["connection_id"] != expected_id:
                 raise ConnectionError("This connection was replaced; refresh before applying changes")
 
-    def update(self, slot, name, alias, endpoint_id, enabled, *, expected_id=None) -> dict:
+    def update(self, slot, name, alias, endpoint_id, enabled, *, expected_id=None,
+               selection_mode=None, candidate_ids=None) -> dict:
+        return self._perform_update(slot, name, alias, endpoint_id, enabled, expected_id=expected_id,
+                                    selection_mode=selection_mode, candidate_ids=candidate_ids)
+
+    def _perform_update(self, slot, name, alias, endpoint_id, enabled, *, expected_id=None,
+                        selection_mode=None, candidate_ids=None, force_selection=False):
+        scan = None
+        with locked(self.root):
+            snapshot = read_record(self.root, slot_number(slot))
+        if expected_id is not None and snapshot["connection_id"] != expected_id:
+            raise ConnectionError("This connection was replaced; refresh before applying changes")
+        mode, candidates = selection_options(snapshot.get("selection_mode", "manual") if selection_mode is None else selection_mode,
+                                              snapshot.get("candidate_ids", []) if candidate_ids is None else candidate_ids)
+        if mode == "automatic" and enabled is True:
+            selection(name, alias, endpoint_id or snapshot["endpoint_id"], enabled)
+            if snapshot.get("transaction"):
+                raise ConnectionError("A connection operation is incomplete; refresh before editing")
+            _, native, _ = bundle(self.root, snapshot)
+            profile = profile_for(snapshot, native, self._inventory())
+            if profile is None:
+                raise ConnectionError("The native VPN Client is missing")
+            selecting = (force_selection or not profile["enabled"]
+                         or snapshot.get("selection_mode", "manual") != "automatic"
+                         or alias != snapshot["alias"] or candidates != snapshot.get("candidate_ids", []))
+            if selecting:
+                endpoint_id, digest = self.choose_candidate(alias, candidates,
+                                                            cancelled=lambda: self._selection_cancelled(snapshot))
+                scan = {"digest": digest, "snapshot": snapshot, "profile": profile}
+                if force_selection:
+                    name = profile.get("name", name)
         with locked(self.root, timeout=0, operation=True):
             self._expected(slot, expected_id)
-            return self._update(slot, name, alias, endpoint_id, enabled)
+            if scan:
+                with locked(self.root):
+                    self._current(scan["snapshot"])
+            return self._update(slot, name, alias, endpoint_id, enabled, mode, candidates, scan)
 
-    def _update(self, slot, name, alias, endpoint_id, enabled) -> dict:
-        name, alias, endpoint_id, enabled = selection(name, alias, endpoint_id, enabled)
+    def _update(self, slot, name, alias, endpoint_id, enabled, selection_mode=None, candidate_ids=None,
+                scan=None) -> dict:
         record, identity, native, core, profile = self._ready(slot)
+        selection_mode, candidate_ids = selection_options(
+            record.get("selection_mode", "manual") if selection_mode is None else selection_mode,
+            record.get("candidate_ids", []) if candidate_ids is None else candidate_ids)
+        if selection_mode == "automatic" and not endpoint_id:
+            endpoint_id = record["endpoint_id"]
+        name, alias, endpoint_id, enabled = selection(name, alias, endpoint_id, enabled)
         self._capacity(self._inventory(), enabled, profile["_id"])
+        scan_digest = scan["digest"] if scan else None
+        selecting = scan is not None
+        if scan and any(profile.get(key) != scan["profile"].get(key) for key in ("_id", "name", "enabled")):
+            raise ConnectionError("The native connection changed during server selection; refresh before retrying")
+        if selection_mode == "automatic" and candidate_ids and endpoint_id not in candidate_ids:
+            raise ConnectionError("The current server must belong to the selected candidates")
         changed = (alias, endpoint_id) != (record["alias"], record["endpoint_id"])
         prepared = self.renderer(self.root, slot, alias, endpoint_id, existing_identity=identity) if changed else None
+        if scan_digest:
+            self._verify_scan(alias, scan_digest)
         if prepared and (prepared["identity"] != identity or config_identity(prepared["native_config"]) != config_identity(native)):
             raise ConnectionError("Changing the remote server must retain the native WireGuard identity")
         if prepared:
@@ -560,12 +731,17 @@ class ConnectionManager:
             path = folder(self.root, slot)
             atomic_write(path / "core.previous.json", core)
             atomic_write(path / "rollback.json", (json.dumps(before, sort_keys=True) + "\n").encode())
-            record.update(generation=record["generation"] + 1, name=name, alias=alias, endpoint_id=endpoint_id, enabled=enabled)
+            record.update(generation=record["generation"] + 1, name=name, alias=alias, endpoint_id=endpoint_id, enabled=enabled,
+                          selection_mode=selection_mode, candidate_ids=candidate_ids, failover_state="idle",
+                          auto_connect_pending=selection_mode == "automatic" and not enabled,
+                          health_failures=0, failover_retry_at=None)
+            if selecting or changed or selection_mode == "manual":
+                record["failover_active"] = False
             self._save(record, transaction={"kind": "update", "submitted": False}, state="connecting",
                        message="Checking the selected server" if changed else "Applying native connection settings")
             if prepared:
                 self._store_bundle(record, prepared)
-        if changed:
+        if (changed or selecting) and (enabled or selection_mode == "manual"):
             try:
                 health = self._probe(record, restart=True)
                 with locked(self.root):
@@ -600,6 +776,8 @@ class ConnectionManager:
         try:
             record, profile = self._reconcile(record, self._inventory())
             if profile and not record.get("transaction"):
+                if selecting:
+                    self._selection_event(record)
                 return public(record, now=self.clock())
         except Exception:
             pass
@@ -619,22 +797,128 @@ class ConnectionManager:
                 atomic_write(folder(self.root, record["slot"]) / "core.json", core)
                 before["generation"] = record["generation"] + 1
                 self._save(before, transaction=None, state="connecting" if before["enabled"] else "disabled",
+                           healthy=False, health_checked=None, public_ip=None, latency_ms=None,
+                           native_handshake=None, native_handshake_state="pending",
                            message="The previous server configuration was restored")
                 for name in ("core.previous.json", "rollback.json"):
                     (folder(self.root, record["slot"]) / name).unlink(missing_ok=True)
             if before["enabled"]:
                 try:
-                    self.runtime.start(before["slot"])
+                    pid = self.runtime.start(before["slot"])
+                    self._started(before, pid, restarted=True)
                 except Exception:
                     with locked(self.root):
                         current = self._current(before)
                         self._save(current, state="offline", message="Previous configuration restored; engine restart is pending")
 
     def set_enabled(self, slot, enabled, *, expected_id=None) -> dict:
+        if enabled is True:
+            with locked(self.root):
+                snapshot = read_record(self.root, slot_number(slot))
+            if snapshot.get("selection_mode", "manual") == "automatic":
+                return self._perform_update(slot, snapshot["name"], snapshot["alias"], snapshot["endpoint_id"], enabled,
+                                            expected_id=expected_id, force_selection=True)
         with locked(self.root, timeout=0, operation=True):
             self._expected(slot, expected_id)
             record, _, _, _, profile = self._ready(slot)
             return self._update(slot, profile.get("name", record["name"]), record["alias"], record["endpoint_id"], enabled)
+
+    def switch_local(self, snapshot, endpoint_id, subscription_digest, *, connecting=False):
+        """Change only the owned Core configuration; never call the native API.
+
+        Candidate checks run before this short commit phase. The operation and
+        service locks serialize user actions; a native Stop is checked again
+        after startup so a successful probe cannot revive a disabled profile.
+        """
+        slot = snapshot["slot"]
+        with locked(self.root, timeout=0, operation=True), locked(self.root, slot, timeout=35):
+            with locked(self.root):
+                record = self._current(snapshot)
+                if (record.get("transaction") or not record["enabled"]
+                        or record.get("selection_mode", "manual") != "automatic"
+                        or not connecting and record.get("healthy") is True):
+                    raise ConnectionError("Automatic switch is no longer applicable")
+                if record.get("candidate_ids") and endpoint_id not in record["candidate_ids"]:
+                    raise ConnectionError("Automatic switch candidate is no longer selected")
+                identity, native, core = bundle(self.root, record)
+            match = native_match(identity, self.native_reader())
+            if match is None or match["enabled"] is not True:
+                raise ConnectionError("Native VPN is no longer enabled; automatic switching was cancelled")
+            self._verify_scan(record["alias"], subscription_digest)
+            prepared = self.renderer(self.root, slot, record["alias"], endpoint_id, existing_identity=identity)
+            if (prepared["identity"] != identity
+                    or config_identity(prepared["native_config"]) != config_identity(native)):
+                raise ConnectionError("Automatic switching must preserve the native WireGuard identity")
+            self._verify_scan(record["alias"], subscription_digest)
+            before = copy.deepcopy(record)
+            path = folder(self.root, slot)
+            with locked(self.root):
+                self._current(record)
+                if any((path / name).exists() for name in ("core.previous.json", "rollback.json")):
+                    raise ConnectionError("Previous local recovery must finish before automatic switching")
+                atomic_write(path / "core.previous.json", core)
+                atomic_write(path / "rollback.json", (json.dumps(before, sort_keys=True) + "\n").encode())
+                record["generation"] += 1
+                self._save(record, transaction={"kind": "update", "submitted": False},
+                           failover_state="switching", state="connecting",
+                           message="Checking an automatically selected server")
+            try:
+                with locked(self.root):
+                    self._current(record)
+                    atomic_write(path / "core.json", prepared["config"])
+                    record["files"]["core.json"] = sha(prepared["config"])
+                    self._save(record, endpoint_id=endpoint_id,
+                               endpoint_name=str(prepared["metadata"].get("name", ""))[:128],
+                               protocol=str(prepared["metadata"].get("protocol", ""))[:32])
+                self.runtime.stop(slot)
+                pid = self.runtime.start(slot)
+                self._started(record, pid, restarted=True)
+                health = self.runtime.probe(record["health_port"])
+                self.runtime.ensure_local_listener(slot, expected_pid=pid)
+                if health.get("healthy") is not True or not self.runtime.active(slot):
+                    raise ConnectionError("The automatically selected server failed its live check")
+                match = native_match(identity, self.native_reader())
+                if match is None or match["enabled"] is not True:
+                    raise ConnectionError("Native VPN was stopped during automatic switching")
+                self._verify_scan(record["alias"], subscription_digest)
+                with locked(self.root):
+                    self._current(record)
+                    self._health(record, health)
+                    self._save(record, transaction=None, auto_connect_pending=False, failover_state="idle",
+                               failover_active=not connecting, last_switch_at=self.clock(),
+                               native_handshake=None, native_handshake_state="pending", state="connecting",
+                               message="Waiting for a fresh native WireGuard handshake")
+                    for name in ("core.previous.json", "rollback.json"):
+                        (path / name).unlink(missing_ok=True)
+                return {"switched": True, "generation": record["generation"], "connecting": connecting}
+            except Exception as error:
+                # Restore locally first; only an observed, verified enabled
+                # binding can authorize a restart of the previous engine.
+                self.runtime.stop(slot)
+                try:
+                    match = native_match(identity, self.native_reader())
+                    observed = match is not None and match["enabled"] is True
+                    available = True
+                except Exception:
+                    match, observed, available = None, False, False
+                with locked(self.root):
+                    self._current(record)
+                    atomic_write(path / "core.json", core)
+                    before["generation"] = record["generation"] + 1
+                    before.update(healthy=False, health_checked=None, public_ip=None, latency_ms=None,
+                                  enabled=observed, native_enabled=observed, native_available=available,
+                                  native_verified=match is not None, transaction=None, failover_state="idle")
+                    self._save(before, state="connecting" if observed else "disabled" if match else "unavailable",
+                               message="Previous server restored after an unsuccessful automatic switch")
+                    for name in ("core.previous.json", "rollback.json"):
+                        (path / name).unlink(missing_ok=True)
+                if observed:
+                    try:
+                        pid = self.runtime.start(slot)
+                        self._started(before, pid, restarted=True)
+                    except Exception:
+                        pass  # The regular reconciliation loop retries the owned service.
+                return {"failed": True, "generation": before["generation"]}
 
     def delete(self, slot, *, expected_id=None) -> dict:
         with locked(self.root, timeout=0, operation=True):

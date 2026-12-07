@@ -63,6 +63,10 @@ class FakeProvider:
         self.calls.append(("connection_action", owner, path, body))
         return {"slot": body.get("slot", 1), "state": "connecting"}
 
+    def beta_action(self, owner, path, body):
+        self.calls.append(("beta_action", owner, path, body))
+        return {"ok": True}
+
 
 class UnixHTTP(http.client.HTTPConnection):
     def __init__(self, path):
@@ -121,6 +125,19 @@ class PanelAuthTests(unittest.TestCase):
                                  {"X-UserId": "viewer", "X-UserRole": "viewer"})
         self.assertEqual(status, 403)
         self.assertEqual(self.provider.calls, [])
+
+    def test_beta_reads_and_mutations_require_same_origin_admin_and_csrf(self):
+        token = {"X-Expected-Csrf-Token": "session-token", "X-Provided-Csrf-Token": "session-token"}
+        for path, body in (("/settings/get", {}), ("/settings/update", {"revision": "old", "settings": {}}),
+                           ("/events/list", {}), ("/history", {"hours": 24}),
+                           ("/diagnostics/start", {"alias": "demo"}), ("/diagnostics/cancel", {"job_id": "id"}),
+                           ("/subscription/update", {"alias": "demo"}), ("/subscription/delete", {"alias": "demo"})):
+            with self.subTest(path=path):
+                before = len(self.provider.calls)
+                self.assertEqual(self.request("POST", path, {**self.admin, **token}, body)[0], 403)
+                self.assertEqual(self.request("POST", path, {**self.admin, **self.csrf}, body)[0], 403)
+                self.assertEqual(len(self.provider.calls), before)
+                self.assertEqual(self.request("POST", path, {**self.admin, **self.csrf, **token}, body)[0], 200)
 
     def test_admin_get_can_only_read_state(self):
         status, body = self.request("GET", "/state", self.admin)

@@ -54,7 +54,7 @@ async function harness(state){
     window:{addEventListener:(event,handler)=>{events[event]=handler}}};
   Object.defineProperty(context,"localStorage",{get(){if(storageBlocked)throw Error("Browser storage is disabled");return storage}});
   vm.runInNewContext(fs.readFileSync(path.join(root,"web/app.js"),"utf8"),context,{filename:"app.js"});
-  const fields={"Connection name":"connection-name",Subscription:"connection-subscription",Server:"connection-endpoint","Enable connection":"connection-enabled","Subscription name":"subscription-alias","HTTPS subscription URL":"subscription-url",Search:"policy-search","Current interface":"policy-source",Action:"policy-operation","Destination VPN":"policy-target"};
+  const fields={"Connection name":"connection-name",Subscription:"connection-subscription",Server:"connection-endpoint","Initial server":"connection-endpoint","Server selection":"connection-mode","Use all compatible servers":"connection-pool-all","Enable connection":"connection-enabled","Subscription name":"subscription-alias","HTTPS subscription URL":"subscription-url",Search:"policy-search","Current interface":"policy-source",Action:"policy-operation","Destination VPN":"policy-target","Display name":"subscription-edit-name","Replacement subscription URL":"subscription-edit-url","Test subscription":"diagnostic-subscription","Test all compatible servers":"diagnostic-pool-all","Health check URL":"settings-health-url","Check interval (seconds)":"settings-interval","Timeout (seconds)":"settings-timeout","Failures before switching":"settings-failures","Switch cooldown (seconds)":"settings-cooldown"};
   const fieldNode=label=>fields[label]?$(fields[label]):nodes(document.root).find(node=>visible(node)&&node.attributes["aria-label"]===label);
   const driver={api,clock,storage,location,kind:"standalone",storageUnavailable:value=>{storageBlocked=value},settle:finish,
     text:()=>text(nodes(document.root).find(node=>node.tagName==="body")),
@@ -63,14 +63,16 @@ async function harness(state){
     field(label){const node=fieldNode(label);assert.ok(node,"field "+label);return {value:node.value,checked:node.checked,disabled:node.disabled,options:node.children.filter(item=>item.tagName==="option").map(item=>String(item.value))}},
     async change(label,value){const node=fieldNode(label);assert.ok(node&&!node.disabled,"enabled field "+label);node.value=value;node.fire(node.tagName==="select"?"change":"input").catch(error=>{dispatchError=error});await finish()},
     async check(label,value){const node=fieldNode(label);assert.ok(node&&!node.disabled,"enabled checkbox "+label);node.checked=value;await node.fire("change");await settle()},
-    button(label,slot){const scope=slot==null?document.root:nodes($("connection-cards")).find(node=>node.dataset.connection===String(slot));
-      const node=scope&&nodes(scope).find(node=>node.tagName==="button"&&visible(node)&&text(node)===label);if(!node)return null;
+    button(label,slot){const scope=slot?.subscription?nodes($("subscription-rows")).find(node=>node.dataset.subscription===slot.subscription):slot?.dialog?$(slot.dialog==="Delete subscription"?"subscription-delete-dialog":"delete-dialog"):slot==null?document.root:nodes($("connection-cards")).find(node=>node.dataset.connection===String(slot));
+      const node=scope&&nodes(scope).find(node=>node.tagName==="button"&&visible(node)&&(text(node)===label||node.attributes["aria-label"]===label));if(!node)return null;
       return {disabled:node.disabled,invoke:async()=>{if(node.handlers.click)return node.fire("click");if(node.type==="submit"){let form=node.parent;while(form&&form.tagName!=="form")form=form.parent;assert.ok(form);return form.fire("submit")}throw Error("No button action: "+label)}};
     },
     async click(label,slot){const button=this.button(label,slot);assert.ok(button,"button "+label);assert.ok(!button.disabled,"enabled button "+label);await button.invoke();await settle()},
     policyLink(){return $("policy-editor-link").hidden?null:$("policy-editor-link").attributes.href||null},
     policyRow(id){const row=nodes($("policy-rows")).find(node=>node.dataset.policy===id);return row?text(row):null},
     reviewText(){return $("policy-preview").hidden?"":text($("policy-preview"))},
+    resultRows(){return nodes($("diagnostic-results")).filter(node=>node.dataset.result).map(node=>({id:node.dataset.result,text:text(node)}))},
+    historyStates(){return nodes($("history-rows")).filter(node=>node.dataset.healthState).map(node=>node.dataset.healthState)},
     async poll(){clock.tick();await settle()},
     async unmount(){if(!alive)return;alive=false;events.pagehide();await settle()},
     async restore(){events.pageshow();alive=true;await settle()},

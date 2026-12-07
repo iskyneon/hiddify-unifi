@@ -14,7 +14,7 @@ from hiddify_unifi import connections as managed
 from hiddify_unifi.connection_runtime import (ConnectionRuntime, LocalWireGuardUnavailable,
                                              SystemRuntime, handshake_for, process_owns_udp_port,
                                              read_native_handshakes)
-from test_connections import A, B, FakeAPI, FakeRuntime, render
+from test_connections import A, B, FakeAPI, FakeRuntime, FakeScanner, render
 
 
 class Executor:
@@ -169,6 +169,181 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.state()["state"], "online")
         self.assertEqual(self.api.calls, [("create",)])
 
+    def automatic(self):
+        scanner = FakeScanner(self.root, A)
+        self.manager.scanner = scanner
+        self.daemon.manager.scanner = scanner
+        self.daemon.manager.renderer = render
+        self.daemon.failover_pool.shutdown()
+        self.daemon.failover_pool = Executor()
+        self.manager.create("Home VPN", "main", "", True, selection_mode="automatic")
+        self.settle()
+        scanner.winner = B
+        return scanner
+
+    def failures(self, count=3):
+        self.engine.endpoint_health[A] = False
+        for _ in range(count):
+            self.now += 11
+            self.settle()
+
+    def test_repeated_remote_failure_switches_core_without_native_or_policy_mutation(self):
+        scanner = self.automatic()
+        before = managed.read_record(self.root, 1)
+        private = {name: (self.root / "managed/1" / name).read_bytes()
+                   for name in ("identity.json", "native-client.conf")}
+        self.api.policies = [{"_id": "policy", "network_id": before["network_id"], "enabled": True}]
+        self.failures(2)
+        self.assertEqual(len(scanner.calls), 1)
+        self.failures(1)
+        self.settle()
+        row = self.state()
+        self.assertEqual(row["endpoint_id"], B)
+        self.assertEqual(row["network_id"], before["network_id"])
+        self.assertEqual(row["state"], "online")
+        self.assertTrue(row["failover_active"])
+        self.assertEqual(row["health_failures"], 0)
+        self.assertEqual(scanner.calls[-1], ("main", [], [A]))
+        self.assertEqual(self.api.calls, [("create",)])
+        self.assertEqual(self.api.policies[0]["network_id"], before["network_id"])
+        for name, payload in private.items():
+            self.assertEqual((self.root / "managed/1" / name).read_bytes(), payload)
+        self.now += 100
+        self.settle()
+        self.assertEqual(len(scanner.calls), 2)  # Healthy current server never triggers performance switching.
+
+    def test_no_healthy_alternative_obeys_cooldown_without_changing_config(self):
+        scanner = self.automatic()
+        scanner.winner = None
+        before = (self.root / "managed/1/core.json").read_bytes()
+        self.failures()
+        self.settle()
+        self.assertEqual(self.state()["failover_state"], "cooldown")
+        calls = len(scanner.calls)
+        self.now += 30
+        self.settle()
+        self.assertEqual(len(scanner.calls), calls)
+        self.now += 31
+        self.settle()
+        self.assertEqual(len(scanner.calls), calls + 1)
+        self.assertEqual((self.root / "managed/1/core.json").read_bytes(), before)
+        self.engine.endpoint_health[A] = True
+        self.daemon.tick()  # Collect the last result measured before recovery.
+        self.now += 11
+        self.settle()
+        self.assertEqual(self.state()["failover_state"], "idle")
+
+    def test_stop_during_candidate_scan_cancels_without_reviving_service(self):
+        scanner = self.automatic()
+        before = (self.root / "managed/1/core.json").read_bytes()
+        scanner.hook = lambda: self.manager.set_enabled(1, False)
+        self.failures()
+        self.settle()
+        self.assertEqual(self.state()["state"], "disabled")
+        self.assertFalse(self.engine.running)
+        self.assertEqual((self.root / "managed/1/core.json").read_bytes(), before)
+        self.assertEqual(self.api.calls[-1][-1], False)
+
+    def test_recovered_current_health_cancels_a_candidate_scan_without_switching(self):
+        scanner = self.automatic()
+        before = (self.root / "managed/1/core.json").read_bytes()
+        def healthy_again():
+            self.engine.endpoint_health[A] = True
+            with managed.locked(self.root):
+                record = managed.read_record(self.root, 1)
+                record.update(healthy=True, health_checked=self.now, health_failures=0)
+                managed.write_record(self.root, record)
+        scanner.hook = healthy_again
+        self.failures()
+        self.settle()
+        self.assertEqual(self.state()["endpoint_id"], A)
+        self.assertEqual(self.state()["state"], "online")
+        self.assertEqual(self.state()["failover_state"], "idle")
+        self.assertEqual((self.root / "managed/1/core.json").read_bytes(), before)
+
+    def test_failed_candidate_start_restores_prior_core_and_identity(self):
+        self.automatic()
+        before = (self.root / "managed/1/core.json").read_bytes()
+        self.engine.fail_endpoint = B
+        self.failures()
+        self.settle()
+        self.assertEqual(self.state()["endpoint_id"], A)
+        self.assertEqual(self.state()["failover_state"], "cooldown")
+        self.assertEqual((self.root / "managed/1/core.json").read_bytes(), before)
+        self.assertIsNone(managed.read_record(self.root, 1)["transaction"])
+        self.assertEqual(self.api.calls, [("create",)])
+
+    def test_native_stop_during_switch_restores_core_and_keeps_engine_stopped(self):
+        self.automatic()
+        before = (self.root / "managed/1/core.json").read_bytes()
+        def stop_new_server():
+            if json.loads((self.root / "managed/1/core.json").read_bytes())["selected"] == B:
+                self.api.items[0]["enabled"] = False
+        self.engine.probe_hook = stop_new_server
+        self.failures()
+        self.settle()
+        self.assertEqual(self.state()["state"], "disabled")
+        self.assertFalse(self.engine.running)
+        self.assertEqual((self.root / "managed/1/core.json").read_bytes(), before)
+        self.assertEqual(self.api.calls, [("create",)])
+
+    def test_manual_legacy_records_do_not_start_automatic_selection(self):
+        self.create()
+        with managed.locked(self.root):
+            record = managed.read_record(self.root, 1)
+            record.pop("selection_mode", None)
+            record.pop("candidate_ids", None)
+            managed.write_record(self.root, record)
+        self.failures(4)
+        self.assertEqual(self.state()["selection_mode"], "manual")
+        self.assertEqual(self.state()["endpoint_id"], A)
+        self.assertFalse(self.daemon.switch_futures)
+        self.assertEqual(self.api.calls, [("create",)])
+
+    def test_native_connect_of_staged_automatic_profile_selects_before_start(self):
+        scanner = FakeScanner(self.root, B)
+        self.manager.scanner = scanner
+        self.daemon.manager.scanner = scanner
+        self.daemon.manager.renderer = render
+        self.daemon.failover_pool.shutdown()
+        self.daemon.failover_pool = Executor()
+        self.manager.create("Home VPN", "main", A, False, selection_mode="automatic")
+        self.settle()
+        self.assertFalse(scanner.calls)
+        self.api.items[0]["enabled"] = True
+        self.settle()
+        self.settle()
+        self.assertEqual(self.state()["endpoint_id"], B)
+        self.assertEqual(self.state()["state"], "online")
+        self.assertFalse(self.state()["failover_active"])
+        self.assertEqual(scanner.calls, [("main", [], [])])
+        self.assertEqual(self.api.calls, [("create",)])
+
+    def test_queued_recovery_scan_is_invalidated_by_stop_before_it_runs(self):
+        scanner = self.automatic()
+        executor = Executor(immediate=False)
+        self.daemon.failover_pool = executor
+        self.failures()
+        self.assertEqual(len(executor.jobs), 1)
+        before = (self.root / "managed/1/core.json").read_bytes()
+        self.manager.set_enabled(1, False)
+        executor.complete(0)
+        self.settle()
+        self.assertEqual(len(scanner.calls), 1)
+        self.assertEqual(self.state()["state"], "disabled")
+        self.assertFalse(self.engine.running)
+        self.assertEqual((self.root / "managed/1/core.json").read_bytes(), before)
+
+    def test_health_freshness_accounts_for_configured_probe_interval(self):
+        from hiddify_unifi.settings import DEFAULTS
+        self.daemon.settings_loader = lambda _: {**DEFAULTS, "health_interval": 60}
+        self.create()
+        self.settle()
+        self.now += 46
+        self.assertEqual(self.state()["state"], "online")
+        self.now += 28
+        self.assertEqual(self.state()["state"], "unavailable")
+
     def test_missing_local_wireguard_reports_its_cause_and_recovers(self):
         self.create()
         start = self.engine.start
@@ -273,6 +448,63 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.state()["state"], "conflict")
         self.assertEqual(self.state()["native_handshake_state"], "ambiguous")
 
+    def test_server_edit_requires_new_handshake_and_same_process_probes_keep_barrier(self):
+        self.create()
+        self.settle()
+        peer = managed.bundle(self.root, managed.read_record(self.root, 1))[0]["bridge_public_key"]
+        previous = int(self.now)
+        self.daemon.handshake_reader = lambda: [("wgclt0", peer, previous)]
+        self.now += 11
+        self.manager.update(1, "Home VPN", "main", B, True)
+        barrier = managed.read_record(self.root, 1)["native_handshake_after"]
+        self.assertEqual(barrier, int(self.now))
+        self.settle()
+        self.assertEqual(self.state()["state"], "connecting")
+        self.assertEqual(self.state()["native_handshake_state"], "stale")
+        self.daemon.handshake_reader = lambda: [("wgclt0", peer, barrier)]
+        self.settle()
+        self.assertEqual(self.state()["state"], "online")
+        self.now += 11
+        self.settle()
+        self.assertEqual(managed.read_record(self.root, 1)["native_handshake_after"], barrier)
+        self.assertEqual(self.state()["state"], "online")
+
+    def test_failover_does_not_reuse_a_fresh_handshake_from_previous_core(self):
+        self.automatic()
+        peer = managed.bundle(self.root, managed.read_record(self.root, 1))[0]["bridge_public_key"]
+        previous = int(self.now)
+        self.daemon.handshake_reader = lambda: [("wgclt0", peer, previous)]
+        self.failures()
+        self.settle()
+        self.assertEqual(self.state()["endpoint_id"], B)
+        self.assertTrue(self.state()["failover_active"])
+        self.assertEqual(self.state()["state"], "connecting")
+        self.assertTrue(managed.read_record(self.root, 1)["healthy"])
+        barrier = managed.read_record(self.root, 1)["native_handshake_after"]
+        self.assertGreater(barrier, previous)
+        self.daemon.handshake_reader = lambda: [("wgclt0", peer, barrier)]
+        self.settle()
+        self.assertEqual(self.state()["state"], "online")
+
+    def test_daemon_restart_detection_invalidates_old_proof_before_slow_health(self):
+        self.create()
+        self.settle()
+        peer = managed.bundle(self.root, managed.read_record(self.root, 1))[0]["bridge_public_key"]
+        previous = int(self.now)
+        self.daemon.handshake_reader = lambda: [("wgclt0", peer, previous)]
+        self.engine.running.clear()  # systemd restarts Core independently of the manager.
+        self.now += 11
+        during_probe = []
+        self.engine.probe_hook = lambda: during_probe.append(self.state()["state"])
+        self.settle()
+        self.assertEqual(during_probe, ["connecting"])
+        self.assertEqual(self.state()["state"], "connecting")
+        record = managed.read_record(self.root, 1)
+        self.assertEqual(record["native_handshake_after"], self.now)
+        # A stale saved Online flag must also fail the panel's independent check.
+        record.update(state="online", native_handshake_state="fresh")
+        self.assertNotEqual(managed.public(record, now=self.now)["state"], "online")
+
     def test_unavailable_handshake_read_keeps_engine_but_cannot_claim_online(self):
         self.create()
         def unavailable():
@@ -297,6 +529,29 @@ class SystemRuntimeTests(unittest.TestCase):
         self.assertEqual(handshake_for({"bridge_public_key": "peer-a"}, entries, 1000),
                          {"native_handshake": 900, "native_handshake_state": "fresh"})
         self.assertEqual(handshake_for({"bridge_public_key": "peer"}, entries, 1000)["native_handshake_state"], "pending")
+
+    def test_process_start_identity_handles_pid_reuse_and_parenthesized_name(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "42").mkdir()
+            (root / "sys/kernel/random").mkdir(parents=True)
+            (root / "sys/kernel/random/boot_id").write_text("b" * 36 + "\n")
+            (root / "stat").write_text("cpu 1 2 3\nbtime 1000\n")
+            def process(start):
+                (root / "42/stat").write_text("42 (Core (worker)) S " + "0 " * 18 + str(start) + " 0\n")
+            process(1234)
+            runtime = SystemRuntime(MagicMock(side_effect=self.systemctl), proc_root=root)
+            with patch("hiddify_unifi.connection_runtime.os.sysconf", return_value=100):
+                first = runtime.engine_state(1, expected_pid=42)
+                self.assertEqual(first["engine_started_at"], 1012.34)
+                self.assertEqual(runtime.engine_state(1, expected_pid=42), first)
+                process(1334)
+                second = runtime.engine_state(1, expected_pid=42)
+                self.assertNotEqual(first["engine_start"], second["engine_start"])
+                self.assertEqual(second["engine_started_at"], 1013.34)
+                with patch.object(runtime, "_main_pid", return_value=43):
+                    with self.assertRaises(managed.ConnectionError):
+                        runtime.engine_state(1, expected_pid=42)
     def test_start_waits_for_port_and_keeps_checking_owned_service(self):
         runner = MagicMock(side_effect=self.systemctl)
         ready = MagicMock()
@@ -384,7 +639,7 @@ class SystemRuntimeTests(unittest.TestCase):
             self.assertTrue(process_owns_udp_port(os.getpid(), own.getsockname()[1]))
 
     def test_health_uses_explicit_socks_without_direct_no_proxy_exclusion(self):
-        runner = MagicMock(return_value=subprocess.CompletedProcess([], 0, b"ip=1.1.1.1\nhiddify_time=0.025", b""))
+        runner = MagicMock(return_value=subprocess.CompletedProcess([], 0, b"ip=1.1.1.1\n__HIDDIFY_PROBE__=200,0.025\n", b""))
         result = SystemRuntime(runner).probe(53102)
         self.assertTrue(result["healthy"])
         self.assertEqual(result["latency_ms"], 25)

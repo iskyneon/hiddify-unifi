@@ -4,7 +4,7 @@ set -Eeuo pipefail
 SELF="$(cd -- "$(dirname -- "$0")" && pwd)"
 ROOT="$(cd -- "$SELF/.." && pwd)"
 . "$ROOT/deploy/console.sh"
-hid_init "0.1.0-alpha.6-dev.3"
+hid_init "0.3.1b"
 MODE="--install"
 if [[ "$#" -gt 0 ]]; then MODE="$1"; fi
 [[ "$#" -le 1 ]] || { echo "One operation at a time" >&2; exit 2; }
@@ -66,7 +66,7 @@ case "$MODE" in
     hid_success "Hiddify components removed"
     ;;
   --help)
-    hid_note "Hiddify Client for UniFi · v0.1.0-alpha.6-dev.3"
+    hid_note "Hiddify Client for UniFi · v0.3.1b"
     hid_note "Options: --install --upgrade --status --remove --check"
     ;;
   *)

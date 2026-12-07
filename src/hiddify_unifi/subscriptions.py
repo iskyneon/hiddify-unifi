@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import uuid
 from datetime import datetime, timezone
 from urllib.error import URLError
 from urllib.parse import urlsplit
@@ -35,6 +36,27 @@ def check_alias(alias: str) -> str:
     if not isinstance(alias, str) or not ALIAS_PATTERN.fullmatch(alias):
         raise SubscriptionError("Alias must be 1-48 ASCII letters, digits, _ or -, starting with a letter or digit")
     return alias
+
+
+def check_name(name: str) -> str:
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80 or any(ord(c) < 32 or ord(c) == 127 for c in name):
+        raise SubscriptionError("Subscription name must contain 1-80 characters")
+    return name.strip()
+
+
+def record_revision(record: dict) -> str:
+    """Existing registries acquire a deterministic revision without a rewrite."""
+    token = record.get("revision")
+    if isinstance(token, str) and re.fullmatch(r"[a-f0-9]{32}", token):
+        return token
+    original = {key: value for key, value in record.items() if key != "alias"}
+    return hashlib.sha256(json.dumps(original, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def public_subscription(record: dict) -> dict:
+    return {"alias": record["alias"], "name": record.get("name", record["alias"]),
+            "count": record["count"], "updated_utc": record["updated_utc"],
+            "updated": record["updated_utc"], "revision": record_revision(record)}
 
 
 def check_url(url: str) -> str:
@@ -170,7 +192,12 @@ def atomic_write(path: Path, data: bytes) -> None:
 
 
 class SubscriptionStore:
-    """Single-writer storage. A future daemon will own the mutation lock."""
+    """Writers hold .client-control.lock; the registry is the atomic commit point.
+
+    New URL/content pairs use a private generation suffix. A failed replacement
+    cannot leave the old registry pointing at new, unverified subscription data.
+    Legacy alias.sub/alias.url files remain readable and migrate on refresh.
+    """
 
     def __init__(self, root: Path | str, core_binary: str = "hiddify-core",
                  fetcher=None, parser=None):
@@ -192,9 +219,13 @@ class SubscriptionStore:
         except (OSError, ValueError) as exc:
             raise SubscriptionError("Subscription registry is invalid") from exc
 
-    def _files(self, alias: str) -> tuple[Path, Path]:
+    def _files(self, alias: str, record: dict | None = None) -> tuple[Path, Path]:
         check_alias(alias)
-        return self.root / (alias + ".url"), self.root / (alias + ".sub")
+        generation = (record or {}).get("storage_revision")
+        if generation is not None and (not isinstance(generation, str) or not re.fullmatch(r"[a-f0-9]{32}", generation)):
+            raise SubscriptionError("Subscription storage reference is invalid")
+        stem = alias + ("." + generation if generation else "")
+        return self.root / (stem + ".url"), self.root / (stem + ".sub")
 
     def list(self) -> list[dict]:
         return [{"alias": name, **details}
@@ -217,35 +248,66 @@ class SubscriptionStore:
         return payload, endpoints
 
     def _commit(self, alias: str, url: str, payload: bytes,
-                endpoints: list[dict[str, str]], index: dict) -> dict:
-        url_path, payload_path = self._files(alias)
-        # Keep the new payload and URL private. Update the index last.
-        atomic_write(url_path, url.encode("utf-8"))
-        atomic_write(payload_path, payload)
+                endpoints: list[dict[str, str]], index: dict, name: str | None = None) -> dict:
+        previous = index["items"].get(alias, {})
+        generation = uuid.uuid4().hex
         record = {
             "sha256": hashlib.sha256(payload).hexdigest(),
             "updated_utc": datetime.now(timezone.utc).isoformat(),
             "endpoints": endpoints,
             "count": len(endpoints),
+            "name": check_name(name if name is not None else previous.get("name", alias)),
+            "revision": generation, "storage_revision": generation,
         }
+        url_path, payload_path = self._files(alias, record)
         index["items"][alias] = record
-        atomic_write(self.root / "index.json", (json.dumps(index, ensure_ascii=False, indent=2) + "\n").encode())
+        try:
+            atomic_write(url_path, url.encode("utf-8"))
+            atomic_write(payload_path, payload)
+            atomic_write(self.root / "index.json", (json.dumps(index, ensure_ascii=False, indent=2) + "\n").encode())
+        except Exception:
+            # Atomic replacement may have committed before a subsequent file
+            # metadata operation failed. Never delete the generation that the
+            # live registry references, or guess when that readback is unknown.
+            try:
+                saved = self._index()["items"].get(alias)
+                referenced = saved is not None and saved.get("storage_revision") == generation
+            except Exception:
+                referenced = None
+            if referenced is False:
+                for path in (url_path, payload_path):
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            raise
+        self._cleanup(alias, record)
         return {"alias": alias, **record}
 
-    def add(self, alias: str, url: str) -> dict:
+    def _cleanup(self, alias: str, keep: dict | None = None):
+        retained = set(self._files(alias, keep)) if keep else set()
+        pattern = re.compile(re.escape(alias) + r"(?:\.[a-f0-9]{32})?\.(?:url|sub)\Z")
+        for path in self.root.iterdir():
+            if pattern.fullmatch(path.name) and path not in retained:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass  # The committed snapshot is already complete.
+
+    def add(self, alias: str, url: str, name: str | None = None) -> dict:
         check_alias(alias)
         index = self._index()
         if alias in index["items"]:
             raise SubscriptionError("Alias already exists")
         payload, endpoints = self._prepare(url)
-        return self._commit(alias, url, payload, endpoints, index)
+        return self._commit(alias, url, payload, endpoints, index, name)
 
     def refresh(self, alias: str) -> dict:
         check_alias(alias)
         index = self._index()
         if alias not in index["items"]:
             raise SubscriptionError("Unknown subscription")
-        url_path, _ = self._files(alias)
+        url_path, _ = self._files(alias, index["items"][alias])
         try:
             url = url_path.read_text(encoding="utf-8")
         except OSError as exc:
@@ -253,19 +315,38 @@ class SubscriptionStore:
         payload, endpoints = self._prepare(url)
         return self._commit(alias, url, payload, endpoints, index)
 
-    def remove(self, alias: str) -> None:
+    def update(self, alias: str, name: str, url: str = "", *, expected_revision: str) -> dict:
+        check_alias(alias)
+        name = check_name(name)
+        index = self._index()
+        current = index["items"].get(alias)
+        if current is None:
+            raise SubscriptionError("Unknown subscription")
+        if expected_revision != record_revision(current):
+            raise SubscriptionError("Subscription changed in another session; reopen it before saving")
+        if not isinstance(url, str):
+            raise SubscriptionError("Use a valid HTTPS subscription URL")
+        if url:
+            payload, endpoints = self._prepare(url)
+            return self._commit(alias, url, payload, endpoints, index, name)
+        current.update(name=name, revision=uuid.uuid4().hex)
+        atomic_write(self.root / "index.json", (json.dumps(index, ensure_ascii=False, indent=2) + "\n").encode())
+        return {"alias": alias, **current}
+
+    def remove(self, alias: str, *, expected_revision: str | None = None) -> None:
         check_alias(alias)
         index = self._index()
         if alias not in index["items"]:
             raise SubscriptionError("Unknown subscription")
+        if expected_revision is not None and expected_revision != record_revision(index["items"][alias]):
+            raise SubscriptionError("Subscription changed in another session; reopen it before deleting")
         del index["items"][alias]
         atomic_write(self.root / "index.json", (json.dumps(index, indent=2) + "\n").encode())
-        for path in self._files(alias):
-            path.unlink(missing_ok=True)
+        self._cleanup(alias)
 
     def config_path(self, alias: str) -> Path:
-        self.show(alias)
-        path = self._files(alias)[1]
+        record = self.show(alias)
+        path = self._files(alias, record)[1]
         if not path.is_file():
             raise SubscriptionError("Stored subscription content is missing")
         return path

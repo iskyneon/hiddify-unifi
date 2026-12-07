@@ -279,15 +279,49 @@ const HiddifyPolicies=(()=>{
  return {site,siteFromURL,id,equal,unwrap,eligibility,plan,destinations,preview,journalKey,validateJournal,journalAfterRefresh,completed,reset,run,createClient};
 })();
 // HIDDIFY_POLICIES_CORE_END
-  const API="/proxy/network/hiddify-native/api/",UI_VERSION="0.1.0-alpha.6-dev.3";
-  const STATES={disabled:"Stopped",stopped:"Stopped",connecting:"Connecting…",online:"Online",offline:"Offline",error:"Error",unavailable:"Unavailable",unbound:"Profile missing",creating:"Creating…",deleting:"Deleting…",conflict:"Needs attention"};
+  const API="/proxy/network/hiddify-native/api/",UI_VERSION="0.3.1b";
+  const STATES={disabled:"Stopped",stopped:"Stopped",connecting:"Connecting…",online:"Online",failover:"Failover",offline:"Offline",error:"Error",unavailable:"Unavailable",unbound:"Profile missing",creating:"Creating…",deleting:"Deleting…",conflict:"Needs attention"};
+  const HISTORY_STATES={online:"Online",failover:"Failover",offline:"Offline",disabled:"Disabled",unknown:"No data"};
+  const JOB_ACTIVE=["queued","running","cancelling"];
+  const compatibleEndpoint=endpoint=>endpoint?.compatible!==false;
+  const displaySubscription=item=>item.name||item.alias;
+  const timeText=stamp=>Number.isFinite(stamp)?new Date(stamp*1000).toLocaleString():"—";
+  function timelineSegments(start,end,segments){
+   if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return [];
+   const result=[];let cursor=start;
+   for(const segment of (Array.isArray(segments)?segments:[]).slice().sort((a,b)=>a.start-b.start)){
+    if(!Number.isFinite(segment.start)||!Number.isFinite(segment.end))continue;
+    const left=Math.max(cursor,start,segment.start),right=Math.min(end,segment.end);if(right<=left)continue;
+    if(left>cursor)result.push({start:cursor,end:left,state:"unknown"});
+    result.push({start:left,end:right,state:HISTORY_STATES[segment.state]?segment.state:"unknown"});cursor=right;
+   }
+   if(cursor<end)result.push({start:cursor,end,state:"unknown"});return result;
+  }
+  function rankedResults(job){
+   const order={healthy:0,checking:1,queued:2,failed:3,skipped:4,cancelled:5};
+   return (job?.results||[]).slice().sort((a,b)=>(order[a.state]??9)-(order[b.state]??9)||(a.state==="healthy"?(Number.isFinite(a.latency_ms)?a.latency_ms:Infinity)-(Number.isFinite(b.latency_ms)?b.latency_ms:Infinity):0)||String(a.name).localeCompare(String(b.name)));
+  }
+  function settingsValues(draft){
+   const result={...draft};for(const key of ["health_interval","health_timeout","failure_threshold","failover_cooldown"])result[key]=Number(result[key]);
+   const limits={health_interval:[5,120],health_timeout:[2,30],failure_threshold:[1,10],failover_cooldown:[15,600]};
+   for(const [key,[low,high]] of Object.entries(limits))if(!Number.isInteger(result[key])||result[key]<low||result[key]>high)throw Error("Enter valid monitoring values within the displayed ranges.");
+   if(result.health_timeout>result.health_interval)throw Error("The timeout must not exceed the check interval.");
+   let url;try{url=new URL(result.health_url)}catch{throw Error("Enter a valid HTTPS health check URL.")}
+   if(url.protocol!=="https:"||url.username||url.password)throw Error("Enter an HTTPS health check URL without credentials.");return result;
+  }
+  function subscriptionAlias(name,subscriptions){
+   const base=name.toLowerCase().replace(/[^a-z0-9_-]+/g,"-").replace(/^[^a-z0-9]+|[-_]+$/g,"").slice(0,40)||"subscription";
+   let value=base,index=2;while(subscriptions.some(item=>item.alias===value))value=base+"-"+index++;return value;
+  }
   const $=id=>document.getElementById(id);
   const policyEmpty=site=>({site,routes:[],networks:[],network_error:"",ready:false,loading:false,search:"",source:"",selected:[],target:"",operation:"assign",preview:null,journal:null,confirm:null,error:"",feedback:""});
   const policyName=route=>route.description||route.name||route._id||"Unnamed policy";
   const policyWarning=operation=>({assign:"Selected traffic will use the destination VPN. Traffic may be interrupted.",enable:"Enabled rules will start routing their matching traffic.",disable:"Disabling a rule can send its traffic outside the VPN.","kill-on":"Traffic matched by these rules will be blocked if the VPN is unavailable.","kill-off":"Disabling Kill Switch can send traffic outside the VPN if it becomes unavailable."}[operation]+" Existing rule conditions are retained; only the listed field changes.");
   let snapshot=null,csrf="",fresh=false,busy="",form=null,deletion=null,endpoints=[],endpointsAlias="",endpointBusy=false;
-  let active=true,poll=null,reading=null,endpointRead=null,endpointSeq=0,subscriptionSignature="";
+  let active=true,poll=null,reading=null,endpointRead=null,endpointSeq=0,subscriptionSignature="",diagnosticSubscriptionSignature="";
   let policy=policyEmpty(""),policyContext=null,currentTab="connections";
+  let extra={history:null,hours:24,historyError:"",events:[],eventsError:"",eventsLoaded:false,settings:null,settingsDraft:null,settingsError:"",settingsLoading:false,diagnosticAlias:"",diagnosticEndpoints:[],diagnosticAll:true,diagnosticCandidates:[],diagnosticJob:null,diagnosticSeenId:"",diagnosticRestored:false,diagnosticError:"",diagnosticLoading:false,subscriptionEdit:null,subscriptionDelete:null};
+  const extraReads=new Map();
   const policySelectSignatures=new Map();
   const controllers=new Set();
   const rows=()=>Array.isArray(snapshot?.connections)?snapshot.connections:[];
@@ -305,7 +339,7 @@ const HiddifyPolicies=(()=>{
   }
   function select(id,items,placeholder,value=$(id).value,missing=""){
     const element=$(id);element.replaceChildren(new Option(placeholder,""));
-    for(const item of items)element.add(new Option(String(item.label),String(item.value)));
+    for(const item of items){const option=new Option(String(item.label),String(item.value));option.disabled=!!item.disabled;element.add(option)}
     if(value&&!items.some(item=>String(item.value)===String(value))&&missing)element.add(new Option(missing,String(value)));
     element.value=value&&(items.some(item=>String(item.value)===String(value))||missing)?String(value):"";
   }
@@ -320,6 +354,7 @@ const HiddifyPolicies=(()=>{
     }
     for(const item of document.querySelectorAll(".screen"))item.hidden=item.id!=="screen-"+name;
     if(name==="policies")loadPolicies();
+    pollExtras();
   }
   function policyURL(value){
     if(typeof value!=="string"||!/^\/(?!\/)/.test(value)||/[\\\u0000-\u0020]/.test(value))return "";
@@ -328,6 +363,77 @@ const HiddifyPolicies=(()=>{
   function checkAPI(path){
     if(!fresh||!compatible())throw Error("Refresh Hiddify after completing the application update before making changes.");
     if(path.startsWith("connections/")&&!available())throw Error("UniFi connection management is unavailable. Refresh the connection status and try again.");
+  }
+  function changeExtra(patch){extra={...extra,...patch};if(active){renderExtras();controls()}}
+  function cancelExtra(key){extraReads.get(key)?.abort();extraReads.delete(key)}
+  async function extraRequest(key,path,payload,onSuccess,errorKey,replace=false){
+    if(!active||busy||!fresh||!compatible())return;
+    if(extraReads.has(key)){if(!replace)return;extraReads.get(key).abort()}
+    const controller=new AbortController();extraReads.set(key,controller);
+    try{const result=await post(path,payload,controller);if(active&&extraReads.get(key)===controller){onSuccess(result);if(errorKey)changeExtra({[errorKey]:""})}}
+    catch(error){if(active&&extraReads.get(key)===controller&&errorKey)changeExtra({[errorKey]:message(error)})}
+    finally{if(extraReads.get(key)===controller)extraReads.delete(key)}
+  }
+  function loadHistory(hours=extra.hours,replace=false){return extraRequest("history","history",{hours},result=>changeExtra({history:result}),"historyError",replace)}
+  function chooseHours(hours){changeExtra({hours,historyError:""});loadHistory(hours,true)}
+  function loadEvents(){return extraRequest("events","events/list",{limit:100},result=>changeExtra({events:Array.isArray(result.events)?result.events:[],eventsLoaded:true}),"eventsError")}
+  async function loadSettings(replace=false){
+    if(extra.settingsDraft&&!replace)return;changeExtra({settingsLoading:true});
+    await extraRequest("settings","settings/get",{},result=>changeExtra({settings:result,settingsDraft:{...result.settings}}),"settingsError",replace);
+    if(active)changeExtra({settingsLoading:false});
+  }
+  async function saveSettings(event){
+    event.preventDefault();if(!extra.settings||!extra.settingsDraft)return;
+    let settings;try{settings=settingsValues(extra.settingsDraft)}catch(error){changeExtra({settingsError:message(error)});return}
+    await operation("Saving monitoring settings…",async()=>{const result=await post("settings/update",{revision:extra.settings.revision,settings});changeExtra({settings:result,settingsDraft:{...result.settings},settingsError:""});feedback("notice","Monitoring settings saved.")});
+  }
+  function loadDiagnosticStatus(){
+    return extraRequest("diagnostic-status","diagnostics/status",{},result=>{
+      const identifier=result?.job_id||"",changed=!extra.diagnosticRestored||identifier!==extra.diagnosticSeenId;
+      const candidates=Array.isArray(result?.candidate_ids)?result.candidate_ids:[];
+      changeExtra({diagnosticSeenId:identifier,diagnosticRestored:true,
+        ...(changed||!result||extra.diagnosticJob?.job_id===identifier?{diagnosticJob:result}:{}),
+        ...(changed&&result?{diagnosticAlias:result.alias,diagnosticAll:candidates.length===0,diagnosticCandidates:[...candidates]}:{})});
+      if(changed&&result)loadDiagnosticEndpoints(result.alias);
+    },"diagnosticError");
+  }
+  async function loadDiagnosticEndpoints(value){
+    changeExtra({diagnosticEndpoints:[],diagnosticLoading:!!value});if(!value)return;
+    await extraRequest("diagnostic-endpoints","endpoints",{alias:value},result=>{if(extra.diagnosticAlias===value)changeExtra({diagnosticEndpoints:(result.endpoints||[]).filter(endpoint=>typeof endpoint.id==="string"&&typeof endpoint.name==="string")})},"diagnosticError",true);
+    if(active&&extra.diagnosticAlias===value)changeExtra({diagnosticLoading:false});
+  }
+  function chooseDiagnostic(value){
+    if(JOB_ACTIVE.includes(extra.diagnosticJob?.state))return;
+    cancelExtra("diagnostic-status");
+    changeExtra({diagnosticAlias:value,diagnosticAll:true,diagnosticCandidates:[],diagnosticJob:null,diagnosticRestored:true,diagnosticError:""});loadDiagnosticEndpoints(value);
+  }
+  async function startDiagnostic(){
+    const count=extra.diagnosticAll?extra.diagnosticEndpoints.filter(compatibleEndpoint).length:extra.diagnosticCandidates.length;
+    if(!extra.diagnosticAlias||JOB_ACTIVE.includes(extra.diagnosticJob?.state)||count<1||count>100)return;cancelExtra("diagnostic-status");
+    const payload={alias:extra.diagnosticAlias,candidate_ids:extra.diagnosticAll?[]:extra.diagnosticCandidates};
+    await operation("Starting server checks…",async()=>{const job=await post("diagnostics/start",payload);changeExtra({diagnosticJob:job,diagnosticSeenId:job.job_id,diagnosticRestored:true,diagnosticError:""})});
+  }
+  async function cancelDiagnostic(){
+    const job=extra.diagnosticJob;if(!job||!JOB_ACTIVE.includes(job.state))return;
+    cancelExtra("diagnostic-status");
+    await operation("Cancelling server checks…",async()=>{const result=await post("diagnostics/cancel",{job_id:job.job_id});changeExtra({diagnosticJob:result,diagnosticError:""})});
+  }
+  function pollExtras(){
+    if(currentTab==="connections")loadHistory();else if(currentTab==="events")loadEvents();else if(currentTab==="diagnostics")loadDiagnosticStatus();else if(currentTab==="settings"&&!extra.settingsDraft)loadSettings();
+  }
+  function subscriptionInUse(alias){return snapshot?.subscriptions?.find(item=>item.alias===alias)?.used_by||[]}
+  function editSubscription(item){changeExtra({subscriptionDelete:null,subscriptionEdit:{alias:item.alias,name:displaySubscription(item),url:"",revision:item.revision}});feedback("error","")}
+  async function saveSubscription(event){
+    event.preventDefault();const current=extra.subscriptionEdit,record=subscriptions().find(item=>item.alias===current?.alias);
+    if(!current||!record||record.revision!==current.revision){feedback("error","The subscription changed. Reopen it before saving.");return}
+    if(!current.name.trim()){feedback("error","Enter a subscription display name.");return}
+    await operation("Saving subscription…",async()=>{await post("subscription/update",{alias:current.alias,name:current.name.trim(),url:current.url.trim(),revision:current.revision});changeExtra({subscriptionEdit:null});feedback("notice","Subscription saved.");if(form&&$("connection-subscription").value===current.alias)await loadEndpoints(current.alias,$("connection-endpoint").value)});
+  }
+  async function deleteSubscription(){
+    const current=extra.subscriptionDelete,record=subscriptions().find(item=>item.alias===current?.alias);
+    if(!current||!record||record.revision!==current.revision){feedback("error","The subscription changed. Review it before deleting.");return}
+    if(subscriptionInUse(current.alias).length){feedback("error","This subscription is used by a connection. Change or remove that connection first.");return}
+    await operation("Deleting subscription…",async()=>{await post("subscription/delete",{alias:current.alias,revision:current.revision});changeExtra({subscriptionDelete:null,subscriptionEdit:extra.subscriptionEdit?.alias===current.alias?null:extra.subscriptionEdit});feedback("notice","Subscription deleted.")});
   }
   function activePolicySite(){
     if(!HiddifyPolicies.id(snapshot?.site))throw Error("The UniFi site is unavailable. Refresh Hiddify before changing policies.");
@@ -435,17 +541,17 @@ const HiddifyPolicies=(()=>{
   }
   async function post(path,payload,controller){
     checkAPI(path);if(!csrf)throw Error("Your UniFi session has expired. Refresh the page.");
-    return request(path,payload,controller,path.startsWith("connections/")?120000:30000);
+    return request(path,payload,controller,path.startsWith("connections/")?180000:30000);
   }
   async function load(force=false){
     if(!active||reading||busy&&!force)return;
-    const controller=new AbortController();reading=controller;$("refresh").disabled=true;
+    const controller=new AbortController();reading=controller;
     try{
       const result=await request("state",undefined,controller,10000);
       if(reading!==controller)return;
       const previousSite=snapshot?.site;snapshot=result;fresh=true;feedback("read-error","");
       if(previousSite!==result.site&&policyContext){disposePolicies();policy=policyEmpty("");if(currentTab==="policies")loadPolicies()}
-      render();
+      render();pollExtras();
     }catch(error){if(active&&reading===controller){fresh=false;feedback("read-error","Unable to refresh connection status. Check your UniFi session and refresh.");render()}}
     finally{if(reading===controller){reading=null;controls()}}
   }
@@ -468,8 +574,8 @@ const HiddifyPolicies=(()=>{
     for(const row of rows()){
       const card=node("article",null,"card");card.dataset.connection=String(row.slot);
       const head=node("div",null,"card-head");head.append(node("h2",row.name),node("span",fresh?STATES[row.state]||"Unavailable":"Unavailable","status "+(fresh?row.state:"unavailable")));
-      card.append(head,facts([["Server",row.endpoint_name||"Unavailable"],["Subscription",row.alias],["Protocol",row.protocol],
-        ["Public IP",fresh&&row.state==="online"?row.public_ip||"—":"—"],["Latency",fresh&&row.state==="online"&&Number.isFinite(row.latency_ms)?row.latency_ms+" ms":"—"]]));
+      card.append(head,facts([["Server",row.endpoint_name||"Unavailable"],["Subscription",displaySubscription(subscriptions().find(item=>item.alias===row.alias)||{alias:row.alias})],["Selection",row.selection_mode==="automatic"?"Automatic"+(row.failover_state&&row.failover_state!=="idle"?" · "+row.failover_state:""):"Manual"],
+        ["Public IP",fresh&&["online","failover"].includes(row.state)?row.public_ip||"—":"—"],["Latency",fresh&&["online","failover"].includes(row.state)&&Number.isFinite(row.latency_ms)?row.latency_ms+" ms":"—"]]));
       if(row.message)card.append(node("p",message({message:row.message}),"muted"));
       const actions=node("div",null,"actions"),pending=["creating","deleting"].includes(row.state),prefix="connection-"+row.slot+"-";
       actions.append(button(row.enabled?"Stop":"Connect",()=>toggle(row),!available()||!identified(row)||pending||!row.network_id,!row.enabled,prefix+"toggle"),
@@ -485,15 +591,15 @@ const HiddifyPolicies=(()=>{
   function renderSubscriptions(){
     const container=$("subscription-rows");container.replaceChildren();
     for(const item of subscriptions()){
-      const row=node("tr"),action=node("td");
-      action.append(button("Refresh servers",()=>refreshSubscription(item.alias),!fresh||!compatible()));
-      row.append(node("td",item.alias),node("td",item.count),node("td",item.updated_utc?new Date(item.updated_utc).toLocaleString():"—"),action);container.append(row);
+      const row=node("tr"),action=node("td"),actions=node("div",null,"actions");row.dataset.subscription=item.alias;
+      actions.append(button("Refresh servers",()=>refreshSubscription(item.alias),!fresh||!compatible()),button("Edit subscription",()=>editSubscription(item),!fresh||!compatible()),button("Delete subscription",()=>changeExtra({subscriptionDelete:{alias:item.alias,name:displaySubscription(item),revision:item.revision},subscriptionEdit:null}),!fresh||!compatible()||!!item.used_by?.length));action.append(actions);
+      row.append(node("td",displaySubscription(item)),node("td",item.count),node("td",(item.used_by||[]).map(row=>row.name).join(", ")||"—"),node("td",item.updated_utc?new Date(item.updated_utc).toLocaleString():timeText(item.updated)),action);container.append(row);
     }
     $("subscriptions-empty").hidden=subscriptions().length!==0;
-    const signature=subscriptions().map(item=>item.alias).join("\n");
+    const signature=JSON.stringify(subscriptions().map(item=>[item.alias,item.name]));
     if(signature!==subscriptionSignature){
       subscriptionSignature=signature;
-      select("connection-subscription",subscriptions().map(item=>({value:item.alias,label:item.alias})),"Select a subscription",$("connection-subscription").value,"Saved subscription unavailable");
+      select("connection-subscription",subscriptions().map(item=>({value:item.alias,label:displaySubscription(item)})),"Select a subscription",$("connection-subscription").value,"Saved subscription unavailable");
     }
   }
   function renderPolicies(){
@@ -554,13 +660,29 @@ const HiddifyPolicies=(()=>{
     text("policy-confirm-action",restoring?"Confirm restore":"Confirm discard");$("policy-confirm-action").disabled=!!busy||restoring&&!policiesAvailable();$("policy-cancel-confirm").disabled=!!busy;
   }
   function editValid(){return !form||form.slot==null||rows().some(row=>row.slot===form.slot&&identified(row)&&row.connection_id===form.connection_id)}
+  function formReady(){
+    const endpoint=$("connection-endpoint").value,enabled=$("connection-enabled").checked;
+    const count=form?.poolAll?endpoints.filter(compatibleEndpoint).length:form?.candidate_ids.length||0;
+    return form&&editValid()&&$("connection-name").value.trim()&&$("connection-subscription").value===endpointsAlias&&!endpointBusy&&(form.selection_mode!=="automatic"||count>0&&count<=100)&&(form.selection_mode==="automatic"&&enabled||endpoints.some(item=>item.id===endpoint&&compatibleEndpoint(item)))&&(form.selection_mode!=="automatic"||form.poolAll||form.candidate_ids.length>0&&form.candidate_ids.every(id=>endpoints.some(item=>item.id===id&&compatibleEndpoint(item))))&&(form.selection_mode!=="automatic"||enabled||form.poolAll||form.candidate_ids.includes(endpoint));
+  }
+  function renderConnectionPool(){
+    const automatic=form?.selection_mode==="automatic";
+    $("connection-mode").value=form?.selection_mode||"manual";$("connection-mode").disabled=!!busy;
+    $("connection-auto-note").hidden=!automatic;$("connection-server-field").hidden=automatic&&$("connection-enabled").checked;text("connection-server-label",automatic?"Initial server":"Server");
+    feedback("connection-pool-limit",automatic&&(form.poolAll?endpoints.filter(compatibleEndpoint).length:form.candidate_ids.length)>100?"Select up to 100 compatible servers in the server pool.":"");
+    $("connection-pool").hidden=!automatic;$("connection-pool-all").checked=form?.poolAll!==false;$("connection-pool-all").disabled=!!busy||endpointBusy;
+    text("connection-pool-summary","Server pool · "+(form?.poolAll?"All compatible servers":(form?.candidate_ids.length||0)+" selected"));
+    const container=$("connection-pool-options");container.replaceChildren();if(!form)return;
+    for(const endpoint of endpoints){
+      const label=node("label"),check=node("input");check.type="checkbox";check.setAttribute("aria-label","Use "+endpoint.name);check.checked=compatibleEndpoint(endpoint)&&(form.poolAll||form.candidate_ids.includes(endpoint.id));check.disabled=!!busy||!compatibleEndpoint(endpoint);
+      check.addEventListener("change",()=>{const list=form.poolAll?endpoints.filter(compatibleEndpoint).map(item=>item.id):form.candidate_ids;form.poolAll=false;form.candidate_ids=check.checked?[...new Set([...list,endpoint.id])]:list.filter(id=>id!==endpoint.id);controls()});label.append(check,node("span",endpoint.name),node("small",compatibleEndpoint(endpoint)?endpoint.protocol:"Unsupported"));container.append(label);
+    }
+  }
   function controls(){
     for(const item of document.querySelectorAll("[data-tab]"))item.disabled=!!busy;
-    $("refresh").disabled=!!reading||!!busy||currentTab==="policies"&&(policy.loading||!!policy.preview);
     $("add-connection").disabled=!!busy||!available();$("empty-action").disabled=!!busy||!fresh||!compatible();
     $("editor-subscription-hint").hidden=subscriptions().length!==0;$("editor-add-subscription").disabled=!!busy;
-    const valid=form&&editValid()&&$("connection-name").value.trim()&&$("connection-subscription").value===endpointsAlias&&endpoints.some(item=>item.id===$("connection-endpoint").value);
-    $("connection-save").disabled=!!busy||!available()||endpointBusy||!valid;
+    $("connection-save").disabled=!!busy||!available()||!formReady();renderConnectionPool();
     for(const id of ["connection-name","connection-subscription","connection-enabled","editor-close","editor-cancel","delete-cancel"]){$(id).disabled=!!busy}
     $("connection-endpoint").disabled=!!busy||endpointBusy||!$("connection-subscription").value;
     $("subscription-add").disabled=!!busy||!fresh||!compatible()||!$("subscription-alias").value.trim()||!$("subscription-url").value.trim();
@@ -574,10 +696,73 @@ const HiddifyPolicies=(()=>{
     feedback("delete-reason",!row?"The connection changed. Close this confirmation and review the current list.":row.policies_available===false?"Policy assignments are unavailable. Refresh before deleting this connection.":row.policies?.length?"Reassign or remove its UniFi policies before deleting this connection.":"");
     $("delete-confirm").disabled=!!busy||!available()||!row||row.policies_available===false||!!row.policies?.length;
   }
+  function renderHistory(){
+    $("history-1h").setAttribute("aria-pressed",String(extra.hours===1));$("history-24h").setAttribute("aria-pressed",String(extra.hours===24));
+    $("history-1h").disabled=!!busy;$("history-24h").disabled=!!busy;feedback("history-error",extra.historyError);
+    const history=extra.history,axis=$("history-axis");axis.replaceChildren();
+    if(history)for(const fraction of [0,.25,.5,.75,1])axis.append(node("span",new Date((history.start+(history.end-history.start)*fraction)*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})));
+    const container=$("history-rows");container.replaceChildren();
+    const items=history?.connections?.length?history.connections:rows().map(row=>({connection_id:row.connection_id,name:row.name,segments:[],availability:null}));
+    feedback("history-summary",items.some(row=>row.summarized)?"Timeline grouped into intervals; mixed intervals are shown as No data. Availability uses the original observations.":"");
+    for(const item of items){
+      const row=node("div",null,"history-row"),head=node("div",null,"history-row-head"),availability=node("span",Number.isFinite(item.availability)&&item.observed_seconds>0?item.availability.toFixed(1)+"%":"No data");row.dataset.history=item.connection_id;availability.title="Availability over observed active periods";
+      head.append(node("span",item.name),availability);row.append(head);
+      const track=node("div",null,"history-track");track.setAttribute("role","img");track.setAttribute("aria-label",item.name+" recorded health");
+      for(const segment of timelineSegments(history?.start,history?.end,item.segments)){
+        const span=node("span",null,segment.state==="unknown"?"no-data":segment.state);span.dataset.healthState=segment.state;span.setAttribute("style","width:"+(segment.end-segment.start)/(history.end-history.start)*100+"%");span.title=HISTORY_STATES[segment.state]+" · "+timeText(segment.start)+" – "+timeText(segment.end);track.append(span);
+      }
+      row.append(track);container.append(row);
+    }
+    if(!items.length)container.append(node("p","No connection history recorded yet.","muted"));
+  }
+  function renderEvents(){
+    feedback("events-error",extra.eventsError);const container=$("event-rows");container.replaceChildren();
+    for(const event of extra.events.slice().sort((a,b)=>b.timestamp-a.timestamp)){
+      const row=node("li"),content=node("div");content.append(node("strong",event.name||"Hiddify"),node("p",message({message:event.message||event.kind})));row.append(node("time",timeText(event.timestamp)),content);container.append(row);
+    }
+    feedback("events-empty",extra.events.length?"":extra.eventsLoaded?"No events recorded yet.":"Loading events…");
+  }
+  const settingFields={"settings-health-url":"health_url","settings-interval":"health_interval","settings-timeout":"health_timeout","settings-failures":"failure_threshold","settings-cooldown":"failover_cooldown"};
+  function renderSettings(){
+    feedback("settings-error",extra.settingsError);
+    for(const [id,key] of Object.entries(settingFields)){$(id).value=extra.settingsDraft?.[key]??"";$(id).disabled=!!busy||extra.settingsLoading||!extra.settingsDraft}
+    $("settings-save").disabled=!!busy||extra.settingsLoading||!fresh||!compatible()||!extra.settingsDraft;$("settings-reload").disabled=!!busy||extra.settingsLoading;
+    text("diagnostic-core",extra.settings?.core_version);
+  }
+  function renderDiagnostic(){
+    const job=extra.diagnosticJob,jobActive=JOB_ACTIVE.includes(job?.state),items=rankedResults(job);
+    const signature=JSON.stringify(subscriptions().map(item=>[item.alias,item.name]));
+    if(signature!==diagnosticSubscriptionSignature){diagnosticSubscriptionSignature=signature;select("diagnostic-subscription",subscriptions().map(item=>({value:item.alias,label:displaySubscription(item)})),"Select a subscription",extra.diagnosticAlias)}else $("diagnostic-subscription").value=extra.diagnosticAlias;
+    $("diagnostic-subscription").disabled=!!busy||jobActive;
+    const count=extra.diagnosticAll?extra.diagnosticEndpoints.filter(compatibleEndpoint).length:extra.diagnosticCandidates.length;
+    $("diagnostic-start").disabled=!!busy||!fresh||!compatible()||jobActive||extra.diagnosticLoading||!extra.diagnosticAlias||count<1||count>100;
+    $("diagnostic-cancel").disabled=!!busy||!fresh||!compatible()||!jobActive||job?.state==="cancelling";
+    $("diagnostic-pool-all").checked=extra.diagnosticAll;$("diagnostic-pool-all").disabled=!!busy||jobActive||extra.diagnosticLoading;
+    text("diagnostic-pool-summary","Test pool · "+(extra.diagnosticAll?"All compatible servers":extra.diagnosticCandidates.length+" selected"));
+    const pool=$("diagnostic-pool-options");pool.replaceChildren();
+    for(const endpoint of extra.diagnosticEndpoints){
+      const label=node("label"),check=node("input");check.type="checkbox";check.setAttribute("aria-label","Test "+endpoint.name);check.checked=compatibleEndpoint(endpoint)&&(extra.diagnosticAll||extra.diagnosticCandidates.includes(endpoint.id));check.disabled=!!busy||jobActive||!compatibleEndpoint(endpoint);
+      check.addEventListener("change",()=>{const list=extra.diagnosticAll?extra.diagnosticEndpoints.filter(compatibleEndpoint).map(item=>item.id):extra.diagnosticCandidates;changeExtra({diagnosticAll:false,diagnosticCandidates:check.checked?[...new Set([...list,endpoint.id])]:list.filter(id=>id!==endpoint.id)})});label.append(check,node("span",endpoint.name),node("small",compatibleEndpoint(endpoint)?endpoint.protocol:endpoint.reason||"Unsupported"));pool.append(label);
+    }
+    feedback("diagnostic-error",[extra.diagnosticError,job?.error_code?String(job.error_code).replace(/_/g," "):""].filter(Boolean).join(" "));
+    const status=job?({queued:"Waiting to test servers…",running:"Testing servers…",cancelling:"Cancelling server checks…",cancelled:"Server checks cancelled.",completed:"HTTPS tests complete. Results ranked by response time.",failed:"Server checks failed."}[job.state]||job.state)+" "+items.filter(item=>!["queued","checking"].includes(item.state)).length+" / "+items.length+" finished.":"Choose a subscription to test its servers.";
+    text("diagnostic-status",status);const container=$("diagnostic-results");container.replaceChildren();
+    for(const item of items){const row=node("tr");row.dataset.result=item.endpoint_id||item.id;row.append(node("td",item.name),node("td",item.protocol),node("td",{queued:"Queued",checking:"Checking…",healthy:"Healthy",failed:"Failed",cancelled:"Cancelled",skipped:"Skipped"}[item.state]||"Unavailable"),node("td",item.healthy&&Number.isFinite(item.latency_ms)?item.latency_ms+" ms":"—"),node("td",(item.success_count||0)+" / "+(item.requested_samples||item.sample_count||3)),node("td",item.error_code?String(item.error_code).replace(/_/g," "):"—"));container.append(row)}
+  }
+  function renderSubscriptionEditors(){
+    const edit=extra.subscriptionEdit;$("subscription-editor").hidden=!edit;
+    if(edit){$("subscription-edit-name").value=edit.name;$("subscription-edit-url").value=edit.url}
+    for(const id of ["subscription-edit-name","subscription-edit-url","subscription-edit-cancel","subscription-delete-cancel"])$(id).disabled=!!busy;
+    $("subscription-edit-save").disabled=!!busy||!fresh||!compatible()||!edit?.name.trim();
+    const deletion=extra.subscriptionDelete;$("subscription-delete-dialog").hidden=!deletion;
+    if(deletion){text("subscription-delete-heading","Delete "+deletion.name+"?");text("subscription-delete-reason",subscriptionInUse(deletion.alias).length?"This subscription is used by a connection. Change or remove that connection first.":"This removes the subscription and its stored servers.")}
+    $("subscription-delete-confirm").disabled=!!busy||!fresh||!compatible()||!deletion||!!subscriptionInUse(deletion.alias).length;
+  }
+  function renderExtras(){renderHistory();renderEvents();renderSettings();renderDiagnostic();renderSubscriptionEditors()}
   function render(){
     $("version-warning").hidden=!snapshot||compatible();
     text("panel-status",fresh?"Status current":"Status unavailable");
-    renderCards();renderSubscriptions();renderPolicies();renderDelete();controls();
+    renderCards();renderSubscriptions();renderPolicies();renderDelete();renderExtras();controls();
     text("diagnostic-ui",UI_VERSION);text("diagnostic-backend",snapshot?.version);
     text("diagnostic-api",snapshot?.network_api_available?"Available":"Unavailable");
     text("diagnostic-native",snapshot?.native_ui?.state||"Unavailable");
@@ -592,23 +777,23 @@ const HiddifyPolicies=(()=>{
       const result=await post("endpoints",{alias},controller);
       if(seq!==endpointSeq||!active||!form||$("connection-subscription").value!==alias)return;
       endpoints=(result.endpoints||[]).filter(item=>typeof item.id==="string"&&typeof item.name==="string");
-      select("connection-endpoint",endpoints.map(item=>({value:item.id,label:item.name+" · "+item.protocol})),"Select a server",wanted,wanted?"Saved server unavailable · choose another":"");
+      select("connection-endpoint",endpoints.map(item=>({value:item.id,label:item.name+" · "+item.protocol+(compatibleEndpoint(item)?"":" · Unsupported"),disabled:!compatibleEndpoint(item)})),"Select a server",wanted,wanted?"Saved server unavailable · choose another":"");
     }catch(error){if(active&&seq===endpointSeq&&!controller.signal.aborted)feedback("error",message(error))}
     finally{if(active&&seq===endpointSeq){endpointBusy=false;controls()}}
   }
   function open(row=null){
-    form=row?{slot:row.slot,connection_id:row.connection_id}:{slot:null};deletion=null;tab("connections");
+    form=row?{slot:row.slot,connection_id:row.connection_id,nameEdited:true,selection_mode:row.selection_mode||"manual",candidate_ids:row.candidate_ids||[],poolAll:!row.candidate_ids?.length}:{slot:null,nameEdited:false,selection_mode:"manual",candidate_ids:[],poolAll:true};deletion=null;tab("connections");
     feedback("error","");feedback("notice","");$("connection-editor").hidden=false;$("connection-layout").classList.toggle("editing",true);
     text("editor-heading",row?"Edit connection":"Add connection");text("connection-save",row?"Save changes":"Create connection");
     $("connection-name").value=row?.name||"";$("connection-enabled").checked=row?row.enabled===true:true;
-    select("connection-subscription",subscriptions().map(item=>({value:item.alias,label:item.alias})),"Select a subscription",row?.alias||"",row?"Saved subscription unavailable":"");
+    select("connection-subscription",subscriptions().map(item=>({value:item.alias,label:displaySubscription(item)})),"Select a subscription",row?.alias||"",row?"Saved subscription unavailable":"");
     loadEndpoints(row?.alias||"",row?.endpoint_id||"");renderDelete();controls();
   }
   function close(){form=null;endpointSeq++;endpointRead?.abort();endpointBusy=false;$("connection-editor").hidden=true;$("connection-layout").classList.toggle("editing",false);controls()}
   async function save(event){
     event.preventDefault();
-    const payload={name:$("connection-name").value.trim(),alias:$("connection-subscription").value,endpoint_id:$("connection-endpoint").value,enabled:$("connection-enabled").checked};
-    if(!form||!editValid()||!payload.name||payload.alias!==endpointsAlias||!endpoints.some(item=>item.id===payload.endpoint_id)){feedback("error","Enter a connection name and choose a server from the selected subscription.");return}
+    const payload={name:$("connection-name").value.trim(),alias:$("connection-subscription").value,endpoint_id:$("connection-endpoint").value,enabled:$("connection-enabled").checked,selection_mode:form?.selection_mode||"manual",candidate_ids:form?.selection_mode==="automatic"&&!form.poolAll?form.candidate_ids:[]};
+    if(!formReady()){feedback("error","Enter a connection name and choose a compatible server or an automatic server pool.");return}
     if(form.slot!=null){payload.slot=form.slot;payload.connection_id=form.connection_id}
     await operation(payload.slot==null?"Creating connection…":"Saving connection…",async()=>{
       await post(payload.slot==null?"connections/create":"connections/update",payload);close();
@@ -635,7 +820,7 @@ const HiddifyPolicies=(()=>{
   }
   async function addSubscription(event){
     event.preventDefault();await operation("Importing subscription…",async()=>{
-      const result=await post("subscription/add",{alias:$("subscription-alias").value.trim(),url:$("subscription-url").value.trim()});
+      const name=$("subscription-alias").value.trim(),result=await post("subscription/add",{alias:subscriptionAlias(name,subscriptions()),name,url:$("subscription-url").value.trim()});
       $("subscription-url").value="";$("subscription-alias").value="";
       feedback("notice",(result.count??"Subscription")+" servers imported. Add a connection to choose a server.");
     });
@@ -643,16 +828,25 @@ const HiddifyPolicies=(()=>{
   async function refreshSubscription(alias){
     await operation("Refreshing servers…",async()=>{await post("subscription/refresh",{alias});if(form&&$("connection-subscription").value===alias)await loadEndpoints(alias,$("connection-endpoint").value);feedback("notice","Subscription refreshed.")});
   }
-  document.querySelectorAll("[data-tab]").forEach(item=>item.addEventListener("click",()=>tab(item.dataset.tab)));
-  $("refresh").addEventListener("click",()=>currentTab==="policies"?loadPolicies():load());$("add-connection").addEventListener("click",()=>open());
+  document.querySelectorAll("[data-tab]").forEach(item=>item.addEventListener("click",()=>tab(item.id==="settings-button"&&currentTab==="settings"?"connections":item.dataset.tab)));
+  $("add-connection").addEventListener("click",()=>open());
   $("empty-action").addEventListener("click",()=>subscriptions().length?open():tab("subscriptions"));
   $("editor-close").addEventListener("click",close);$("editor-cancel").addEventListener("click",close);
   $("editor-add-subscription").addEventListener("click",()=>tab("subscriptions"));
-  $("connection-form").addEventListener("submit",save);$("connection-name").addEventListener("input",controls);
-  $("connection-subscription").addEventListener("change",()=>loadEndpoints($("connection-subscription").value));
-  $("connection-endpoint").addEventListener("change",controls);$("connection-enabled").addEventListener("change",controls);
+  $("connection-form").addEventListener("submit",save);$("connection-name").addEventListener("input",()=>{if(form)form.nameEdited=true;controls()});
+  $("connection-subscription").addEventListener("change",()=>{if(form){form.candidate_ids=[];form.poolAll=true}loadEndpoints($("connection-subscription").value)});
+  $("connection-endpoint").addEventListener("change",()=>{const endpoint=endpoints.find(item=>item.id===$("connection-endpoint").value);if(form&&!form.nameEdited&&endpoint)$("connection-name").value=endpoint.name.slice(0,64);controls()});
+  $("connection-enabled").addEventListener("change",controls);$("connection-mode").addEventListener("change",()=>{if(form)form.selection_mode=$("connection-mode").value;controls()});
+  $("connection-pool-all").addEventListener("change",()=>{if(form){form.poolAll=$("connection-pool-all").checked;form.candidate_ids=form.poolAll?[]:endpoints.filter(compatibleEndpoint).map(item=>item.id)}controls()});
   $("delete-cancel").addEventListener("click",()=>{deletion=null;renderDelete()});$("delete-confirm").addEventListener("click",remove);
   $("subscription-form").addEventListener("submit",addSubscription);$("subscription-alias").addEventListener("input",controls);$("subscription-url").addEventListener("input",controls);
+  $("subscription-edit-form").addEventListener("submit",saveSubscription);$("subscription-edit-name").addEventListener("input",()=>changeExtra({subscriptionEdit:{...extra.subscriptionEdit,name:$("subscription-edit-name").value}}));$("subscription-edit-url").addEventListener("input",()=>changeExtra({subscriptionEdit:{...extra.subscriptionEdit,url:$("subscription-edit-url").value}}));
+  $("subscription-edit-cancel").addEventListener("click",()=>changeExtra({subscriptionEdit:null}));$("subscription-delete-cancel").addEventListener("click",()=>changeExtra({subscriptionDelete:null}));$("subscription-delete-confirm").addEventListener("click",deleteSubscription);
+  $("history-1h").addEventListener("click",()=>chooseHours(1));$("history-24h").addEventListener("click",()=>chooseHours(24));
+  $("settings-form").addEventListener("submit",saveSettings);$("settings-reload").addEventListener("click",()=>loadSettings(true));
+  for(const [id,key] of Object.entries(settingFields))$(id).addEventListener("input",()=>changeExtra({settingsDraft:{...extra.settingsDraft,[key]:$(id).value}}));
+  $("diagnostic-subscription").addEventListener("change",()=>chooseDiagnostic($("diagnostic-subscription").value));$("diagnostic-start").addEventListener("click",startDiagnostic);$("diagnostic-cancel").addEventListener("click",cancelDiagnostic);
+  $("diagnostic-pool-all").addEventListener("change",()=>changeExtra({diagnosticAll:$("diagnostic-pool-all").checked,diagnosticCandidates:$("diagnostic-pool-all").checked?[]:extra.diagnosticEndpoints.filter(compatibleEndpoint).map(item=>item.id)}));
   $("policy-search").addEventListener("input",()=>editPolicies("search",$("policy-search").value));
   $("policy-source").addEventListener("change",()=>editPolicies("source",$("policy-source").value));
   $("policy-operation").addEventListener("change",()=>editPolicies("operation",$("policy-operation").value));
@@ -666,7 +860,7 @@ const HiddifyPolicies=(()=>{
   $("policy-restore").addEventListener("click",()=>confirmJournal("restore"));$("policy-discard").addEventListener("click",()=>confirmJournal("discard"));
   $("policy-cancel-confirm").addEventListener("click",()=>changePolicies({confirm:null}));
   $("policy-confirm-action").addEventListener("click",()=>policy.confirm?.action==="restore"?applyPolicies(true):discardJournal());
-  window.addEventListener("pagehide",()=>{active=false;clearInterval(poll);poll=null;endpointSeq++;disposePolicies();policy={...policy,ready:false,loading:false,preview:null,confirm:null};for(const controller of controllers)controller.abort();controllers.clear();reading=null;fresh=false});
+  window.addEventListener("pagehide",()=>{active=false;clearInterval(poll);poll=null;endpointSeq++;disposePolicies();policy={...policy,ready:false,loading:false,preview:null,confirm:null};for(const controller of controllers)controller.abort();controllers.clear();extraReads.clear();reading=null;fresh=false});
   window.addEventListener("pageshow",()=>{if(!active){active=true;poll=setInterval(()=>load(),3000);load();if(currentTab==="policies")loadPolicies()}});
   tab("connections");controls();load();poll=setInterval(()=>load(),3000);
 })();
