@@ -47,6 +47,9 @@ sudo env PYTHONPATH="$GITHUB_WORKSPACE/src" python3 -m hiddify_unifi.cli \
   --home "$HOME_DIR" namespace prepare --confirm-experimental
 sudo env PYTHONPATH="$GITHUB_WORKSPACE/src" python3 -m hiddify_unifi.cli \
   --home "$HOME_DIR" guard arm 1 --confirm-experimental
+# Forwarding is enabled only in the temporary, owned namespace.
+sudo ip netns exec hidunifi sysctl -qw net.ipv4.ip_forward=1
+sudo ip netns exec hidunifi sysctl -qw net.ipv4.conf.all.rp_filter=0
 
 sudo ip link add hidb1 type wireguard
 sudo wg set hidb1 private-key "$TMP/bridge.key" listen-port 53001 \
