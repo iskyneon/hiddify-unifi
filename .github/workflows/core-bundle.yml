@@ -48,4 +48,9 @@ jobs:
           sha256sum --check SHA256SUMS
           ./bin/hiddify-core version
           ./bin/hiddify-core --help >/dev/null
+          cat > "$RUNNER_TEMP/test-subscription.txt" <<'SUB'
+          vless://11111111-1111-4111-8111-111111111111@198.51.100.10:443?encryption=none&security=tls&type=ws&host=example.org&path=%2Fws&sni=example.org#Test-WS
+          SUB
+          ./bin/hiddify-core parse "$RUNNER_TEMP/test-subscription.txt" > "$RUNNER_TEMP/parsed.json"
+          python3 -c "import json,os; cfg=json.load(open(os.path.join(os.environ['RUNNER_TEMP'],'parsed.json'))); assert any(x.get('type')=='vless' for x in cfg.get('outbounds',[])); print('VLESS/WS parsing verified')"
 
