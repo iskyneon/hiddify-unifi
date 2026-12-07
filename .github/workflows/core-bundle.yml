@@ -1,0 +1,29 @@
+name: ARM64 Hiddify Core Bundle
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/core-bundle.yml"
+      - "scripts/package_core.sh"
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    name: Verify and package upstream ARM64 binary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Download exact Hiddify Core release and verify upstream SHA-256
+        run: bash scripts/package_core.sh dist
+      - name: Upload experimental core bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: hiddify-core-v6.0.0-linux-arm64-verified
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
