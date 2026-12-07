@@ -7,6 +7,10 @@ on:
       - install.sh
       - deploy/test-client.sh
       - deploy/upgrade-core.sh
+      - deploy/upgrade-product.sh
+      - deploy/console.sh
+      - web/native-panel.js
+      - src/hiddify_unifi/native_ui.py
       - deploy/preview.sh
       - deploy/hiddify-unifi-client.service
       - deploy/hiddify-unifi-panel.service
