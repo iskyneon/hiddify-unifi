@@ -13,10 +13,11 @@
 <button class="tab active" aria-current="page" type="button" data-tab="overview">Overview</button>
 <button class="tab" type="button" data-tab="subscriptions">Subscriptions</button>
 <button class="tab" type="button" data-tab="connections">Connections</button>
+<button class="tab" type="button" data-tab="client">VPN Client</button>
 <button class="tab" type="button" data-tab="integration">UniFi Integration</button>
 </nav>
 <main>
-<div class="notice" role="note"><strong>Development preview.</strong> The panel is read-only. No VPN client, UniFi policy or gateway route will be created or enabled here.</div>
+<div class="notice" role="note"><strong>Functional client test.</strong> Connect to a real Hiddify server using the gateway-local SOCKS5 proxy. This preview does not change WAN routes, native UniFi VPN profiles or PBR.</div>
 <div id="error" class="alert" role="alert" hidden></div>
 <section id="screen-overview" class="screen" aria-labelledby="heading-overview">
 <div class="section-head"><h1 id="heading-overview">Overview</h1><p>Local gateway control plane and native UniFi compatibility.</p></div>
@@ -43,7 +44,62 @@
 <article class="panel table-panel"><div class="table-wrap">
 <table><thead><tr><th>Alias</th><th>Endpoints</th><th>Last updated</th></tr></thead><tbody id="subscription-rows"></tbody></table>
 </div><p id="subscriptions-empty" class="empty" hidden>No subscriptions have been saved on this gateway.</p></article>
-<p class="footnote">Import and refresh are currently CLI-only development operations. A GitHub Actions subscription does not automatically install on UniFi.</p>
+<div class="split subscription-tools">
+<article class="panel">
+<h2>Add a subscription</h2>
+<form id="subscription-form">
+<label for="subscription-alias">Alias</label>
+<input id="subscription-alias" type="text" maxlength="48" autocomplete="off" placeholder="myvpn" required pattern="[A-Za-z0-9][A-Za-z0-9_-]*">
+<label for="subscription-url">HTTPS subscription URL</label>
+<input id="subscription-url" type="password" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="https://…" required>
+<p class="footnote">Stored privately on the gateway (0600). The URL and credentials never appear in the status response.</p>
+<button id="subscription-add" class="button primary" type="submit">Add subscription</button>
+</form>
+</article>
+<article class="panel">
+<h2>Refresh saved subscription</h2>
+<form id="subscription-refresh-form">
+<label for="subscription-refresh-alias">Subscription</label>
+<select id="subscription-refresh-alias" required><option value="">Select a saved subscription</option></select>
+<p class="footnote">Refresh replaces the saved endpoint list only after successful validation.</p>
+<button class="button secondary" type="submit">Refresh endpoints</button>
+</form>
+</article>
+</div>
+
+</section>
+<section id="screen-client" class="screen" hidden aria-labelledby="heading-client">
+<div class="section-head"><h1 id="heading-client">VPN Client</h1><p>Start, stop and test a real Hiddify connection on your UniFi gateway.</p></div>
+<div class="notice"><strong>Test mode:</strong> Core creates only a loopback SOCKS5/HTTP proxy. Traffic from other devices is not routed through VPN until native VPN Client and PBR integration is enabled in a later release.</div>
+<div class="split">
+<article class="panel">
+<h2>Connect to a server</h2>
+<form id="client-connect-form">
+<label for="client-subscription">Subscription</label>
+<select id="client-subscription" required><option value="">Select a subscription</option></select>
+<label for="client-endpoint">Endpoint</label>
+<select id="client-endpoint" required disabled><option value="">Select an endpoint</option></select>
+<p class="footnote">Only the selected server is used. No automatic server switching, direct fallback or round-robin.</p>
+<div class="client-actions">
+<button id="client-connect" class="button primary" type="submit" disabled>Connect</button>
+<button id="client-disconnect" class="button secondary" type="button" disabled>Disconnect</button>
+<button id="client-test" class="button secondary" type="button" disabled>Test HTTPS</button>
+</div>
+</form>
+</article>
+<article class="panel">
+<h2>Client status</h2>
+<dl class="facts">
+<dt>Connection</dt><dd id="client-status">—</dd>
+<dt>Endpoint</dt><dd id="client-active-endpoint">—</dd>
+<dt>Transport</dt><dd id="client-protocol">—</dd>
+<dt>Local proxy</dt><dd id="client-proxy-port">—</dd>
+<dt>VPN client / PBR</dt><dd>Not enabled</dd>
+</dl>
+<p id="client-test-result" class="client-result" role="status">No connection test performed.</p>
+<p class="footnote">An HTTPS probe is sent through SOCKS5 with remote DNS, not through your WAN directly.</p>
+</article>
+</div>
 </section>
 <section id="screen-connections" class="screen" hidden aria-labelledby="heading-connections">
 <div class="section-head"><h1 id="heading-connections">Connections</h1><p>Reserved VPN slots. No private keys or remote proxy addresses are displayed.</p></div>
