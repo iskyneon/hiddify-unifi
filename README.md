@@ -61,14 +61,14 @@ Hiddify subscriptions are converted by the bundled Hiddify Core. The connection 
 
 | Protocol | Compatibility | Notes |
 | --- | --- | --- |
-| VLESS | Supported | Includes WebSocket and XHTTP servers |
+| VLESS | Supported (tested) | Includes **WebSocket** and **XHTTP** servers |
 | VMess | Supported | Server options must be supported by Core |
 | Trojan | Supported | Server options must be supported by Core |
 | Shadowsocks | Supported | Standalone proxy or paired with ShadowTLS |
 | Hysteria / Hysteria 2 | Supported | Requires reachability to the server's UDP port |
 | TUIC | Supported | Requires reachability to the server's UDP port |
 | Mieru | Supported | Server options must be supported by Core |
-| HTTP CONNECT | Supported | HTTP or HTTPS proxy |
+| HTTP CONNECT | Supported (tested) | HTTP or HTTPS proxy |
 | SOCKS | Supported | Server settings supplied by the subscription |
 | SSH | Supported | Server settings supplied by the subscription |
 | AnyTLS | Supported | Server options must be supported by Core |
