@@ -1,0 +1,148 @@
+"""Restricted, local-only UniFi Network API adapter.
+
+Use ONLY with an already authenticated UniFi admin identity from a trusted
+local panel. Never accept X-UserId / X-UserRole from anonymous HTTP requests,
+CLI flags, subscription data or other untrusted sources.
+
+This adapter has deliberately NO generic URL/path request surface.
+"""
+from __future__ import annotations
+
+import http.client
+import json
+import re
+import secrets
+
+
+NETWORK_PATH = "/api/s/default/rest/networkconf"
+ROUTE_PATH = "/v2/api/site/default/trafficroutes"
+_OBJECT_ID = re.compile(r"[a-fA-F0-9]{24}\Z")
+_ADMIN_ROLES = frozenset({"owner", "super_admin", "admin"})
+MAX_RESPONSE = 4 * 1024 * 1024
+
+
+class UniFiAPIError(ValueError):
+    """Sanitized API error: responses may contain configuration secrets."""
+
+
+def object_id(value: object) -> str:
+    if not isinstance(value, str) or not _OBJECT_ID.fullmatch(value):
+        raise UniFiAPIError("Invalid UniFi object identifier")
+    return value
+
+
+def extract_list(value: object, source: str) -> list:
+    """UniFi v1 returns {data:[...]}; v2 often returns a bare list."""
+    if isinstance(value, dict):
+        if value.get("meta", {}).get("rc") == "error":
+            raise UniFiAPIError("UniFi rejected the read")
+        value = value.get("data")
+    if not isinstance(value, list) or len(value) > 5000 or any(
+            not isinstance(item, dict) for item in value):
+        raise UniFiAPIError("Unexpected UniFi " + source + " response")
+    return value
+
+
+def extract_created(value: object, source: str) -> dict:
+    if isinstance(value, dict) and "data" in value:
+        if value.get("meta", {}).get("rc") == "error":
+            raise UniFiAPIError("UniFi rejected the operation")
+        value = value["data"]
+    if isinstance(value, list):
+        if len(value) != 1:
+            raise UniFiAPIError("Unexpected UniFi " + source + " creation response")
+        value = value[0]
+    if not isinstance(value, dict):
+        raise UniFiAPIError("Unexpected UniFi " + source + " creation response")
+    object_id(value.get("_id"))
+    return value
+
+
+class LocalUniFiAPI:
+    """Local network backend adapter. Caller must supply a VERIFIED admin identity.
+
+    The default constructor has no account; it refuses use until the caller
+    proves the actual browser session on the host's trusted panel.
+    """
+
+    def __init__(self, owner: dict):
+        if not isinstance(owner, dict):
+            raise UniFiAPIError("Verified UniFi administrator identity required")
+        user_id, role = owner.get("id"), owner.get("role")
+        if (not isinstance(user_id, str)
+                or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", user_id)
+                or role not in _ADMIN_ROLES):
+            raise UniFiAPIError("Verified UniFi administrator identity required")
+        self.__owner_id, self.__role = user_id, role
+
+    def _request(self, method: str, resource: str, body: dict | None = None,
+                 identifier: str | None = None) -> object:
+        allowed = {
+            ("GET", "networks"), ("GET", "routes"),
+            ("POST", "networks"), ("POST", "routes"),
+            ("DELETE", "networks"), ("DELETE", "routes"),
+        }
+        if (method, resource) not in allowed:
+            raise UniFiAPIError("Unsupported UniFi API operation")
+        base = NETWORK_PATH if resource == "networks" else ROUTE_PATH
+        if identifier is not None:
+            if method != "DELETE":
+                raise UniFiAPIError("Unexpected UniFi API identifier")
+            path = base + "/" + object_id(identifier)
+        else:
+            if method == "DELETE":
+                raise UniFiAPIError("Delete requires verified object identity")
+            path = base
+        if (method == "POST") != (body is not None) or (
+                body is not None and not isinstance(body, dict)):
+            raise UniFiAPIError("Invalid UniFi request payload")
+        csrf = secrets.token_hex(24)
+        headers = {
+            "Content-Type": "application/json",
+            "X-UserId": self.__owner_id,
+            "X-UserRole": self.__role,
+            "X-Expected-Csrf-Token": csrf,
+            "X-Provided-Csrf-Token": csrf,
+        }
+        client = http.client.HTTPConnection("127.0.0.1", 8081, timeout=30)
+        try:
+            client.request(method, path, None if body is None else json.dumps(body),
+                           headers)
+            response = client.getresponse()
+            raw = response.read(MAX_RESPONSE + 1)
+            if response.status >= 300 or len(raw) > MAX_RESPONSE:
+                raise UniFiAPIError("UniFi rejected the request; check local console")
+            if not raw:
+                if method == "DELETE":
+                    return {}
+                raise UniFiAPIError("UniFi returned an empty response")
+            try:
+                parsed = json.loads(raw)
+            except ValueError as exc:
+                raise UniFiAPIError("UniFi returned malformed JSON") from exc
+            if (isinstance(parsed, dict) and isinstance(parsed.get("meta"), dict)
+                    and parsed["meta"].get("rc") == "error"):
+                raise UniFiAPIError("UniFi rejected the operation")
+            return parsed
+        except (OSError, http.client.HTTPException) as exc:
+            raise UniFiAPIError("Could not reach local UniFi Network backend") from exc
+        finally:
+            client.close()
+
+    def networks(self) -> list[dict]:
+        return extract_list(self._request("GET", "networks"), "network")
+
+    def routes(self) -> list[dict]:
+        return extract_list(self._request("GET", "routes"), "traffic route")
+
+    def create_network(self, payload: dict) -> dict:
+        return extract_created(self._request("POST", "networks", payload), "network")
+
+    def create_route(self, payload: dict) -> dict:
+        return extract_created(self._request("POST", "routes", payload), "traffic route")
+
+    def delete_network(self, identifier: str) -> None:
+        self._request("DELETE", "networks", identifier=object_id(identifier))
+
+    def delete_route(self, identifier: str) -> None:
+        self._request("DELETE", "routes", identifier=object_id(identifier))
