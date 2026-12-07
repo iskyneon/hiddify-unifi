@@ -7,7 +7,7 @@ on:
       - .github/workflows/publish-managed-installer.yml
       - install.sh
       - scripts/test_public_managed_installer.sh
-      - docs/releases/v0.3.3.md
+      - docs/releases/v0.3.4.md
   workflow_dispatch:
 
 permissions:
@@ -15,17 +15,17 @@ permissions:
   actions: read
 
 concurrency:
-  group: publish-hiddify-release-0-3-3
+  group: publish-hiddify-release-0-3-4
   cancel-in-progress: false
 
 env:
-  PRODUCT_TAG: v0.3.3
-  SOURCE_SHA: 934ff3d067b36b910a8ac48f7bb3f149fc8d4f9b
-  SOURCE_RUN: "47908342490"
-  SOURCE_ARTIFACT: "16098083703"
-  ARTIFACT_SHA256: 90576e93bcbc4554bce81a3500e8da2b60cc844683802e42c668310626110dc5
-  BUNDLE: hiddify-unifi-v0.3.3.run
-  CHECKSUM: hiddify-unifi-v0.3.3.sha256
+  PRODUCT_TAG: v0.3.4
+  SOURCE_SHA: 70eec67b815d0302a6851a85d5f8dfc9a61e66b3
+  SOURCE_RUN: "47916960435"
+  SOURCE_ARTIFACT: "16102603897"
+  ARTIFACT_SHA256: a7dbbbe2a3562cddddeb60079b9e637d6eb700963c1ef51462a923da1c1102ef
+  BUNDLE: hiddify-unifi-v0.3.4.run
+  CHECKSUM: hiddify-unifi-v0.3.4.sha256
 
 jobs:
   publish:

@@ -6,7 +6,7 @@
 
 Manage subscription servers through native UniFi VPN profiles, assign routing policies, select healthy servers automatically, and monitor connection events and availability.
 
-[![release](https://img.shields.io/badge/release-0.3.3-blue)](https://github.com/iskyneon/hiddify-unifi/releases/latest)
+[![release](https://img.shields.io/badge/release-0.3.4-blue)](https://github.com/iskyneon/hiddify-unifi/releases/latest)
 ![engine](https://img.shields.io/badge/engine-Hiddify%20Core-blue)
 ![platform](https://img.shields.io/badge/platform-UniFi%20OS-informational)
 ![architecture](https://img.shields.io/badge/architecture-ARM64-informational)
@@ -109,7 +109,7 @@ Access instructions: [Ubiquiti — Connecting to UniFi with Debug Tools & SSH](h
 In either root terminal, run this single command:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/iskyneon/hiddify-unifi/main/install-0.3.3.sh -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh
+curl -fsSL https://raw.githubusercontent.com/iskyneon/hiddify-unifi/main/install-0.3.4.sh -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh
 ```
 
 The installer handles installation and upgrades automatically, verifies the downloaded package and preserves saved connections, subscriptions, settings and history. No compiler is required on the gateway. Reload the UniFi page afterward and refresh saved subscriptions under **Subscriptions**.
@@ -241,7 +241,7 @@ Report the gateway model, UniFi OS version, Network version and Hiddify version 
 Reassign or remove policies referring to Hiddify profiles, then delete the saved Hiddify connections in the panel. Run as root:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/iskyneon/hiddify-unifi/main/install-0.3.3.sh -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh --remove
+curl -fsSL https://raw.githubusercontent.com/iskyneon/hiddify-unifi/main/install-0.3.4.sh -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh --remove
 ```
 
 Removal restores owned UI changes and stops Hiddify services. Subscriptions, settings and history are retained. Reload the UniFi page afterward.
