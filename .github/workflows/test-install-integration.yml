@@ -2,7 +2,7 @@ name: Test Client Installer Integration (ARM64 simulated UniFi)
 
 on:
   push:
-    branches: [main]
+    branches: [main, native-gateway-pilot]
     paths:
       - install.sh
       - deploy/test-client.sh
@@ -12,6 +12,7 @@ on:
       - web/native-panel.js
       - src/hiddify_unifi/native_ui.py
       - deploy/preview.sh
+      - deploy/hiddify-unifi-tun@.service
       - deploy/hiddify-unifi-client.service
       - deploy/hiddify-unifi-panel.service
       - .github/workflows/test-install-integration.yml
