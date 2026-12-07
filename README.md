@@ -27,7 +27,6 @@ Manage subscription servers through native UniFi VPN profiles, assign routing po
 - [Maintenance and recovery](#maintenance-and-recovery)
 - [Troubleshooting](#troubleshooting)
 - [Uninstall](#uninstall)
-- [Building and testing](#building-and-testing)
 - [Upstream and forks](#upstream-and-forks)
 
 ## Features
