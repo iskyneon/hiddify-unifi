@@ -8,13 +8,12 @@ from unittest.mock import patch
 from hiddify_unifi import panel_routes
 
 AWG = (
-    "server {\n"
+    "# UniFi nginx shared location include\n"
     "location /native { proxy_pass http://127.0.0.1:8000; }\n"
     "# AWG-NATIVE-BEGIN\n"
     "location /proxy/network/awg-native/ { proxy_pass http://unix:/run/awg-native/api.sock:/; }\n"
     "location = /awg-native-cache.js { alias /data/awg-native/cache-loader.js; }\n"
     "# AWG-NATIVE-END\n"
-    "}\n"
 )
 TEMPLATE = (Path(__file__).resolve().parents[1] /
             "deploy" / "hiddify-unifi-nginx.conf").read_text()

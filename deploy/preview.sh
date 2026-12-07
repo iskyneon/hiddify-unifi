@@ -46,7 +46,7 @@ if NGINX.exists():
     compose(NGINX.read_text(), template)
     print("UniFi nginx route composition: compatible")
 else:
-    compose("server {\n# AWG-NATIVE-BEGIN\n# AWG-NATIVE-END\n}\n", template)
+    compose("# UniFi nginx shared location include\n# AWG-NATIVE-BEGIN\n# AWG-NATIVE-END\n", template)
     print("UniFi nginx config not mounted: static composition verified only")
 PY
   PYTHONPATH="$SOURCE/src" python3 -m unittest discover -s "$SOURCE/tests" -q
