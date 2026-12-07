@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tempfile
 
@@ -20,6 +22,8 @@ LOCK = Path("/run/awg-native-ui.lock")
 BEGIN = "# HIDDIFY-NATIVE-BEGIN"
 END = "# HIDDIFY-NATIVE-END"
 MARKER_RE = re.compile(r"(?:\n)?# HIDDIFY-NATIVE-BEGIN\n.*?# HIDDIFY-NATIVE-END\n?", re.S)
+LEGACY_PUBLIC = Path("/usr/share/hiddify-unifi-panel")
+LEGACY_ASSETS = ("index.html", "app.js", "styles.css")
 
 
 class RouteError(ValueError):
@@ -40,7 +44,6 @@ def compose(content: str, template: str, remove: bool = False) -> str:
     if not all(token in block for token in (
             "include /usr/share/unifi-core/http/auth.conf;",
             "location /proxy/network/hiddify-native/api/",
-            "location = /proxy/network/hiddify-native/ui",
             "unix:/run/hiddify-unifi-panel/admin.sock:")):
         raise RouteError("The Hiddify nginx route does not have the required authentication")
     original_awg = re.findall(r"# AWG-NATIVE-BEGIN.*?# AWG-NATIVE-END", content, re.S)
@@ -54,6 +57,63 @@ def compose(content: str, template: str, remove: bool = False) -> str:
     if re.findall(r"# AWG-NATIVE-BEGIN.*?# AWG-NATIVE-END", result, re.S) != original_awg:
         raise RouteError("Existing Amnezia UniFi nginx configuration changed unexpectedly")
     return result
+
+
+def legacy_ui_assets(public: Path, template: Path) -> tuple[Path, ...]:
+    """Find only legacy static files named by the installed owned nginx block.
+
+    Older installers had no per-file hash manifest. Their installed route
+    template is the ownership record for these three aliases. Callers also
+    verify the existing Core and service ownership before any package change.
+    Other files in the directory are never included or recursively removed.
+    """
+    if not public.exists() and not public.is_symlink():
+        return ()
+    if public.is_symlink() or not public.is_dir():
+        raise RouteError("Legacy Hiddify UI directory is not an owned regular path")
+    candidates = tuple(public / name for name in LEGACY_ASSETS
+                       if (public / name).exists() or (public / name).is_symlink())
+    if not candidates:
+        return ()
+    if template.is_symlink() or not template.is_file():
+        raise RouteError("Legacy Hiddify UI route ownership is unavailable")
+    content = template.read_text(encoding="utf-8")
+    if content.count(BEGIN) != 1 or content.count(END) != 1:
+        raise RouteError("Legacy Hiddify UI route ownership is invalid")
+    match = MARKER_RE.search(content)
+    if match is None:
+        raise RouteError("Legacy Hiddify UI route ownership is incomplete")
+    owned = match.group(0)
+    for path in candidates:
+        suffix = "" if path.name == "index.html" else "/" + path.name
+        location = re.search(
+            r"location\s+=\s+" + re.escape("/proxy/network/hiddify-native/ui" + suffix)
+            + r"\s*\{([^{}]*)\}", owned, re.S)
+        if (location is None or not re.search(
+                r"\balias\s+" + re.escape(str(LEGACY_PUBLIC / path.name)) + r"\s*;",
+                location.group(1))):
+            raise RouteError("Legacy Hiddify UI file has no owned route; cleanup refused")
+        mode = path.lstat().st_mode
+        if not stat.S_ISREG(mode):
+            raise RouteError("Legacy Hiddify UI file is not regular; cleanup refused")
+    return candidates
+
+
+def remove_legacy_ui(public: Path, template: Path, backup: Path | None = None) -> None:
+    """Retire the old page, preserving unrelated files and rollback snapshots."""
+    files = legacy_ui_assets(public, template)
+    if backup is not None:
+        for path in files:
+            saved = backup / path.name
+            if (saved.is_symlink() or not saved.is_file()
+                    or hashlib.sha256(path.read_bytes()).digest()
+                    != hashlib.sha256(saved.read_bytes()).digest()):
+                raise RouteError("Legacy Hiddify UI file changed during upgrade; cleanup refused")
+    for path in files:
+        path.unlink()
+    # Do not recursively delete: an administrator may store unrelated files.
+    if files and public.is_dir() and not any(public.iterdir()):
+        public.rmdir()
 
 
 def _write(path: Path, content: str) -> None:

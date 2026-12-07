@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Keep the shared native policy controller identical in both shipped UIs.
+"""Embed the shared policy controller in the native UniFi module.
 
-UniFi embeds native-panel.js as one webpack module, so it cannot load a
-separate module through the standalone page's script tags. The two assets
-contain a generated copy of the same controller; edit policies-core.js and
-run this command. CI and the package builder use --check.
+UniFi loads native-panel.js as one webpack module. Edit policies-core.js and
+run this command to update that embedded controller. CI and the package
+builder use --check.
 """
 from __future__ import annotations
 
@@ -22,7 +21,7 @@ def sync(*, check: bool = False) -> None:
         raise ValueError("Invalid shared policy controller source")
     replacement = BEGIN + "\n" + core + "\n" + END
     stale = []
-    for name in ("native-panel.js", "app.js"):
+    for name in ("native-panel.js",):
         path = ROOT / "web" / name
         original = path.read_text(encoding="utf-8")
         if original.count(BEGIN) != 1 or original.count(END) != 1:
@@ -37,7 +36,7 @@ def sync(*, check: bool = False) -> None:
                 path.write_text(updated, encoding="utf-8")
     if check and stale:
         raise ValueError("Run python3 scripts/sync_policy_core.py to update: " + ", ".join(stale))
-    print("Shared policy controller is identical in native and standalone panels")
+    print("Native policy controller matches its source")
 
 
 def main() -> None:

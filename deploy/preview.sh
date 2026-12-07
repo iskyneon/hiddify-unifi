@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install Hiddify's authenticated web panel and its separate nginx routes.
+# Install Hiddify's authenticated native panel API and its nginx routes.
 # This installer step creates no VPN/PBR objects or native UI patches.
 set -Eeuo pipefail
 umask 022
@@ -17,7 +17,7 @@ MAINTAIN="hiddify-unifi-panel-maintain.service"
 
 usage() {
   printf 'Usage: bash deploy/preview.sh --check | --status | --install-readonly | --remove-readonly\n'
-  printf 'Installs panel resources; creates no VPN/PBR objects and enables no LAN routing.\n'
+  printf 'Installs native panel API resources; creates no VPN/PBR objects and enables no LAN routing.\n'
 }
 if [[ "$#" != 1 ]]; then usage >&2; exit 2; fi
 MODE="$1"
@@ -80,8 +80,7 @@ for file in sources:
         raise SystemExit("Unrecognized Python source path")
     ast.parse(file.read_text(encoding="utf-8"), filename=str(file))
 
-for name in ("web/index.html", "web/app.js", "web/native-panel.js",
-             "web/styles.css", "deploy/hiddify-unifi-client.service",
+for name in ("web/native-panel.js", "deploy/hiddify-unifi-client.service",
              "deploy/hiddify-unifi-panel.service",
              "deploy/hiddify-unifi-connections.service",
              "deploy/hiddify-unifi-connection@.service",
@@ -91,18 +90,18 @@ for name in ("web/index.html", "web/app.js", "web/native-panel.js",
         raise SystemExit("Incomplete Hiddify application package: " + name)
 print("Application sources and bundled assets: compatible")
 PY
-  if command -v node >/dev/null; then node --check "$SOURCE/web/app.js"; node --check "$SOURCE/web/native-panel.js"; fi
+  if command -v node >/dev/null; then node --check "$SOURCE/web/native-panel.js"; fi
   echo "Preflight passed; nothing installed or changed."
   exit 0
 fi
 
 if [[ "$MODE" == "--status" ]]; then
   echo "Hiddify UniFi: read-only panel diagnostics"
-  if [[ ! -f "$SYSTEMD/$UNIT" || ! -f "$PUBLIC/index.html" ]]; then
-    echo "Panel: not installed"
+  if [[ ! -f "$SYSTEMD/$UNIT" || ! -f "$PACKAGE/lib/hiddify_unifi/web_panel.py" ]]; then
+    echo "Native panel API: not installed"
     exit 1
   fi
-  echo "Panel: installed"
+  echo "Native panel API: installed"
   if command -v systemctl >/dev/null && systemctl is-active --quiet "$UNIT"; then
     echo "Panel service: running"
   else
@@ -128,7 +127,7 @@ if [[ "$MODE" == "--status" ]]; then
   else
     echo "Nginx syntax: unavailable or invalid"
   fi
-  echo "Panel URL: https://YOUR-UNIFI-GATEWAY/proxy/network/hiddify-native/ui"
+  echo "Open UniFi Network → Settings → VPN → Hiddify Client"
   echo "Saved VPN connections: Hiddify Client → Connections. Assign traffic with UniFi policies."
   exit 0
 fi
@@ -148,12 +147,29 @@ if [[ "$MODE" == "--remove-readonly" ]]; then
       exit 1
     }
   done
+  PYTHONPATH="$SOURCE/src:$PACKAGE/lib" python3 - "$PUBLIC" "$PACKAGE/deploy/hiddify-unifi-nginx.conf" <<'PY'
+from pathlib import Path
+import sys
+from hiddify_unifi.panel_routes import legacy_ui_assets
+legacy_ui_assets(*map(Path, sys.argv[1:]))
+PY
   systemctl disable --now "$TIMER" "$MAINTAIN" "$UNIT" 2>/dev/null || true
   PYTHONPATH="$PACKAGE/lib" python3 -m hiddify_unifi.panel_routes --remove
+  PYTHONPATH="$SOURCE/src:$PACKAGE/lib" python3 - "$PUBLIC" "$PACKAGE/deploy/hiddify-unifi-nginx.conf" <<'PY'
+from pathlib import Path
+import sys
+from hiddify_unifi.panel_routes import remove_legacy_ui
+remove_legacy_ui(*map(Path, sys.argv[1:]))
+PY
+  # Native UI removal has already deleted its owned cache-loader.js. Remove
+  # the remaining directory only when empty; preserve any unrelated files.
+  if [[ -d "$PUBLIC" && ! -L "$PUBLIC" ]]; then
+    rmdir -- "$PUBLIC" 2>/dev/null || true
+  fi
   rm -f "$SYSTEMD/$UNIT" "$SYSTEMD/$MAINTAIN" "$SYSTEMD/$TIMER"
   systemctl daemon-reload
   # Persisted subscriptions and all AWG files are intentionally preserved.
-  rm -rf "$PACKAGE" "$PUBLIC"
+  rm -rf "$PACKAGE"
   echo "Hiddify panel removed; persistent Hiddify data preserved."
   exit 0
 fi
@@ -164,7 +180,7 @@ if [[ -e "$SYSTEMD/$UNIT" || -e "$PACKAGE" || -e "$PUBLIC" ||
   exit 1
 fi
 
-echo "Installing Hiddify authenticated panel (no VPN/PBR objects created)"
+echo "Installing Hiddify native panel API (no VPN/PBR objects created)"
 PYTHONPATH="$SOURCE/src" python3 - "$SOURCE" "$ROOT_FILES" <<'PY'
 from pathlib import Path
 import sys
@@ -186,19 +202,16 @@ rollback() {
     fi
     rm -f "$SYSTEMD/$UNIT" "$SYSTEMD/$MAINTAIN" "$SYSTEMD/$TIMER"
     systemctl daemon-reload 2>/dev/null || true
-    rm -rf "$PACKAGE" "$PUBLIC"
+    rm -rf "$PACKAGE"
   fi
 }
 trap 'rollback "$?"' EXIT
 INSTALLED=1
 
 install -d -m 0700 /data/hiddify-native
-install -d -m 0755 "$PACKAGE/lib/hiddify_unifi" "$PACKAGE/deploy" "$PUBLIC"
+install -d -m 0755 "$PACKAGE/lib/hiddify_unifi" "$PACKAGE/deploy"
 for source in "$SOURCE"/src/hiddify_unifi/*.py; do
   install -m 0644 "$source" "$PACKAGE/lib/hiddify_unifi/"
-done
-for name in index.html styles.css app.js; do
-  install -m 0644 "$SOURCE/web/$name" "$PUBLIC/$name"
 done
 install -m 0644 "$SOURCE/deploy/hiddify-unifi-nginx.conf" "$PACKAGE/deploy/"
 install -m 0755 "$SOURCE/deploy/preview.sh" "$PACKAGE/deploy/preview.sh"
@@ -217,7 +230,6 @@ systemctl enable "$TIMER"
 # native UI. A preview-only install has no native module to maintain.
 if [[ ! -f /data/hiddify-native/ui/native-panel.js ]]; then systemctl start "$TIMER"; fi
 INSTALLED=0
-echo "Hiddify authenticated companion panel installed."
-echo "Open https://YOUR-UNIFI-GATEWAY/proxy/network/hiddify-native/ui"
+echo "Hiddify authenticated native panel API installed."
 echo "Native Settings > VPN integration is handled by the complete product installer."
 

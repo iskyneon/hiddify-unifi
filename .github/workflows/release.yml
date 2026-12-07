@@ -2,7 +2,7 @@ name: Validate complete Hiddify UniFi package
 
 on:
   push:
-    branches: [main]
+    branches: [main, release/0.3.5]
     paths:
       - ".github/workflows/release.yml"
       - "deploy/**"
@@ -11,13 +11,19 @@ on:
       - "src/bin/**"
       - "src/hiddify_unifi/**"
       - "tests/**"
+      - "tests/test_installer_bootstrap.py"
       - "pyproject.toml"
+      - "install.sh"
       - "scripts/create_unifi_ui_fixture.py"
+      - "scripts/ui_test_support.js"
+      - "scripts/test_beta_browser.js"
+      - "scripts/render_panel_tour.js"
+      - "scripts/assemble_panel_gif.py"
   workflow_dispatch:
 
-# Public releases are promoted from the verified managed-wireguard artifact by
-# publish-managed-installer.yml. Main validation must never rebuild Core, push
-# commits or publish a different package independently.
+# Public releases are promoted from the exact validated package artifact by
+# publish-managed-installer.yml. Validation never rebuilds Core, pushes commits
+# or publishes a second package independently.
 permissions:
   contents: read
 
@@ -26,6 +32,49 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  browser:
+    name: Verify the native interface and capture the offline product tour
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Install pinned browser and image dependencies
+        run: |
+          set -Eeuo pipefail
+          npm install --prefix "$RUNNER_TEMP/ui-runtime" --no-audit --no-fund react@18.3.1 react-dom@18.3.1 playwright@1.56.1
+          node "$RUNNER_TEMP/ui-runtime/node_modules/playwright/cli.js" install --with-deps chromium
+          python3 -m pip install Pillow==11.3.0
+      - name: Check the shipped native interface against public synthetic fixtures
+        env:
+          NODE_PATH: ${{ runner.temp }}/ui-runtime/node_modules
+          UI_SCREENSHOT_DIR: dist/ui-smoke
+        run: node scripts/test_beta_browser.js
+      - name: Render offline HTML scenes, PNG captures and the product GIF
+        env:
+          NODE_PATH: ${{ runner.temp }}/ui-runtime/node_modules
+          PANEL_TOUR_DIR: dist/panel-tour
+        run: |
+          set -Eeuo pipefail
+          node scripts/render_panel_tour.js
+          python3 scripts/assemble_panel_gif.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hiddify-unifi-browser-${{ github.sha }}
+          path: dist/ui-smoke/*.png
+          if-no-files-found: warn
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hiddify-unifi-panel-tour-${{ github.sha }}
+          path: dist/panel-tour/
+          if-no-files-found: warn
+          retention-days: 30
+
   product:
     name: Validate bundled Core, package and independent install lifecycle
     runs-on: ubuntu-24.04-arm
@@ -59,9 +108,7 @@ jobs:
           set -Eeuo pipefail
           python3 -m compileall -q src tests
           PYTHONPATH=src python3 -m unittest discover -s tests -q
-          node --check web/app.js
           node --check web/native-panel.js
-          node scripts/test_standalone_ui.js
           node scripts/test_native_ui.js
           # The product bundles an actual precompiled Core, backend and browser.
           test -x src/bin/hiddify-core
@@ -69,7 +116,7 @@ jobs:
           for script in deploy/*.sh; do bash -n "$script"; done
           if grep -Fq '.json.new.$"' deploy/upgrade-product.sh; then echo "Unexpanded shell PID in metadata upgrade" >&2; exit 1; fi
           python3 src/build.py
-      - name: Verify standalone release archive includes binary, web and installer
+      - name: Verify the complete release archive includes binary, native UI and installer
         run: |
           set -Eeuo pipefail
           cd dist
@@ -77,9 +124,10 @@ jobs:
           cd ..
           sh "dist/$BUNDLE" --extract "$RUNNER_TEMP/hiddify-package"
           test -x "$RUNNER_TEMP/hiddify-package/package/src/bin/hiddify-core"
-          test -f "$RUNNER_TEMP/hiddify-package/package/web/index.html"
-          test -f "$RUNNER_TEMP/hiddify-package/package/web/app.js"
           test -f "$RUNNER_TEMP/hiddify-package/package/web/native-panel.js"
+          test ! -e "$RUNNER_TEMP/hiddify-package/package/web/index.html"
+          test ! -e "$RUNNER_TEMP/hiddify-package/package/web/app.js"
+          test ! -e "$RUNNER_TEMP/hiddify-package/package/web/styles.css"
           test -f "$RUNNER_TEMP/hiddify-package/package/deploy/product.sh"
           test ! -e "$RUNNER_TEMP/hiddify-package/package/tests"
           test ! -e "$RUNNER_TEMP/hiddify-package/package/scripts"
@@ -88,7 +136,7 @@ jobs:
           echo "PASS: no CI tests or source-build tools are distributed to UniFi"
           test -f "$RUNNER_TEMP/hiddify-package/package/src/hiddify_unifi/web_panel.py"
           cmp src/bin/hiddify-core "$RUNNER_TEMP/hiddify-package/package/src/bin/hiddify-core"
-          echo "PASS: standalone .run contains precompiled Core and complete Hiddify web app"
+          echo "PASS: complete .run contains precompiled Core and native Hiddify UI without the former standalone page"
       - name: Verify native .run install, upgrade and removal without Amnezia
         run: |
           set -Eeuo pipefail
@@ -122,14 +170,20 @@ jobs:
           MOCK_PATH="$RUNNER_TEMP/fake-bin:$PATH"
           sudo env PATH="$MOCK_PATH" sh "dist/$BUNDLE" --install-test
           echo "Complete self-extracting installer returned successfully without reading binary payload as shell commands"
-          sudo test -f /usr/share/hiddify-unifi-panel/app.js
+          sudo test -f /data/hiddify-native/ui/native-panel.js
+          for old_asset in index.html app.js styles.css; do
+            sudo test ! -e "/usr/share/hiddify-unifi-panel/$old_asset"
+          done
           sudo test -x /data/hiddify-native/bin/hiddify-core
           sudo python3 scripts/create_unifi_ui_fixture.py installed --root / \
             --snapshot "$RUNNER_TEMP/unifi-ui-originals" --version "$VERSION"
           sudo env PATH="$MOCK_PATH" python3 scripts/create_unifi_ui_fixture.py legacy-ui --root / \
             --snapshot "$RUNNER_TEMP/unifi-ui-originals" --version "$VERSION"
           sudo env PATH="$MOCK_PATH" sh "dist/$BUNDLE" --upgrade-test
-          sudo test -f /usr/share/hiddify-unifi-panel/index.html
+          sudo test -f /data/hiddify-native/ui/native-panel.js
+          for old_asset in index.html app.js styles.css; do
+            sudo test ! -e "/usr/share/hiddify-unifi-panel/$old_asset"
+          done
           sudo python3 scripts/create_unifi_ui_fixture.py installed --root / \
             --snapshot "$RUNNER_TEMP/unifi-ui-originals" --version "$VERSION"
           sudo env PATH="$MOCK_PATH" sh "dist/$BUNDLE" --remove-test
@@ -140,3 +194,11 @@ jobs:
           test ! -f /etc/systemd/system/hiddify-unifi-tun@.service
           test ! -f /data/hiddify-native/bin/hiddify-core
           echo "PASS: complete .run natively installs without Amnezia; removal restores exact stock UI and nginx"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hiddify-unifi-release-${{ github.sha }}
+          path: |
+            dist/hiddify-unifi-v${{ env.VERSION }}.run
+            dist/hiddify-unifi-v${{ env.VERSION }}.sha256
+          if-no-files-found: error
+          retention-days: 14

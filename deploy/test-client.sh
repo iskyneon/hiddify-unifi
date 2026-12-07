@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the native connection manager, Core and authenticated web panel.
+# Install the native connection manager, Core and authenticated native panel API.
 # Connections are created explicitly in the UI; installation creates no policy.
 # Hiddify manages its native UI and cooperates with an existing shared owner.
 set -Eeuo pipefail
@@ -15,7 +15,7 @@ NATIVE_UNIT="/etc/systemd/system/hiddify-unifi-tun@.service"
 MANAGER="hiddify-unifi-connections.service"
 CONNECTION_UNIT="hiddify-unifi-connection@.service"
 VERSION="v6.0.0"
-PRODUCT_VERSION="0.3.4"
+PRODUCT_VERSION="0.3.5"
 SOURCE_SHA="e2975bc3daf6a7571623637deebd9beb54fcfaba"
 BUNDLED_BIN="$SOURCE/src/bin/hiddify-core"
 BUNDLED_MANIFEST="$SOURCE/src/bin/versions.json"
@@ -141,7 +141,7 @@ PY
     systemctl stop "hiddify-unifi-connection@$slot.service" 2>/dev/null || true
   done
   # The preview must be successfully removed first so its own nginx block is
-  # restored before deleting the client and static files.
+  # restored before deleting the client and application files.
   bash "$SOURCE/deploy/preview.sh" --remove-readonly
   rm -f "$NATIVE_UNIT" "/etc/systemd/system/$MANAGER" "/etc/systemd/system/$CONNECTION_UNIT"
   rm -f "$UNIT" "$BIN" "$MARKER"
@@ -239,7 +239,7 @@ binary,marker=map(Path,sys.argv[1:])
 payload={"schema":1,"owner":"hiddify-unifi-test",
          "sha256":hashlib.sha256(binary.read_bytes()).hexdigest(),
          "distribution":"iskyneon/hiddify-unifi",
-         "release":"v0.3.4",
+         "release":"v0.3.5",
          "source_sha":"e2975bc3daf6a7571623637deebd9beb54fcfaba"}
 marker.write_text(json.dumps(payload)+"\n")
 marker.chmod(0o600)
@@ -270,7 +270,7 @@ PYTHONPATH="$SOURCE/src" python3 -m hiddify_unifi.native_ui_sync --sync
 echo
 echo "Hiddify UniFi v$PRODUCT_VERSION installed."
 echo "Connection manager: running; saved enabled connections resume after reboot."
-echo "Web UI: https://YOUR-UNIFI-GATEWAY/proxy/network/hiddify-native/ui"
+echo "Open UniFi Network → Settings → VPN → Hiddify Client"
 echo "Use: Subscriptions -> Add subscription, then Connections -> Add connection."
 echo "The saved connection appears in UniFi VPN Client. Assign traffic with a UniFi policy."
 

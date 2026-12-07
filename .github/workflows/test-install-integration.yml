@@ -84,7 +84,10 @@ jobs:
           set -Eeuo pipefail
           sudo env PATH="$MOCK_PATH" bash deploy/test-client.sh --install
           sudo test -x /data/hiddify-native/bin/hiddify-core
-          sudo test -f /usr/share/hiddify-unifi-panel/index.html
+          sudo test -f /data/hiddify-native/ui/native-panel.js
+          sudo test ! -e /usr/share/hiddify-unifi-panel/index.html
+          sudo test ! -e /usr/share/hiddify-unifi-panel/app.js
+          sudo test ! -e /usr/share/hiddify-unifi-panel/styles.css
           sudo test -f /etc/systemd/system/hiddify-unifi-client.service
           sudo test -f /etc/systemd/system/hiddify-unifi-panel.service
           sudo test -f /etc/systemd/system/hiddify-unifi-connection@.service
@@ -125,10 +128,13 @@ jobs:
           root = Path("/data/hiddify-native/bin")
           info = json.loads((root / ".hiddify-unifi-core.json").read_text())
           assert info["distribution"] == "iskyneon/hiddify-unifi"
-          assert info["release"] == "v0.3.4"
+          assert info["release"] == "v0.3.5"
           assert info["sha256"] == hashlib.sha256((root / "hiddify-core").read_bytes()).hexdigest()
           PY
-          sudo test -f /usr/share/hiddify-unifi-panel/index.html
+          sudo test -f /data/hiddify-native/ui/native-panel.js
+          sudo test ! -e /usr/share/hiddify-unifi-panel/index.html
+          sudo test ! -e /usr/share/hiddify-unifi-panel/app.js
+          sudo test ! -e /usr/share/hiddify-unifi-panel/styles.css
           sudo python3 scripts/create_unifi_ui_fixture.py installed --root / \
             --snapshot "$RUNNER_TEMP/unifi-ui-originals"
           echo "PASS: Core upgraded and the current native module replaced the older served version"

@@ -24,7 +24,7 @@ class BetaPanelTests(unittest.TestCase):
 
     def test_settings_get_update_and_events_do_not_expose_subscription(self):
         before = self.provider.beta_action(OWNER, "/settings/get", {})
-        self.assertEqual(before["version"], "0.3.4")
+        self.assertEqual(before["version"], "0.3.5")
         self.assertEqual(before["channel"], "Release")
         changed = {**before["settings"], "failure_threshold": 4}
         after = self.provider.beta_action(OWNER, "/settings/update", {"settings": changed, "revision": before["revision"]})

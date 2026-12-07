@@ -41,12 +41,17 @@ done
 exec 8>/run/hiddify-native-lifecycle.lock
 flock -w 60 8 || { echo "Hiddify maintenance is busy; retry the upgrade" >&2; exit 1; }
 for path in "$BIN" "$MARKER" "$CORE_UNIT" "$PANEL_UNIT" \
-            "$PACKAGE/lib/hiddify_unifi" "$PACKAGE/deploy" "$PUBLIC"; do
+            "$PACKAGE/lib/hiddify_unifi" "$PACKAGE/deploy"; do
   if [[ ! -e "$path" || -L "$path" ]]; then
     echo "Expected existing owned Hiddify component is missing or symlinked" >&2
     exit 1
   fi
 done
+if [[ -e "$PUBLIC" || -L "$PUBLIC" ]]; then
+  [[ -d "$PUBLIC" && ! -L "$PUBLIC" ]] || {
+    echo "Legacy Hiddify UI directory is not a regular path; upgrade refused" >&2; exit 1;
+  }
+fi
 grep -Fq 'ExecStart=/data/hiddify-native/bin/hiddify-core srun' "$CORE_UNIT" || {
   echo "Unknown Hiddify Core service; refusing to overwrite" >&2; exit 1;
 }
@@ -95,6 +100,15 @@ if (meta.get("schema") != 1
     raise SystemExit("New bundled ARM64 Core identity/digest mismatch")
 PY
 
+# Older releases installed a separate HTML page. Verify its three owned nginx
+# aliases before touching anything; unrelated files in PUBLIC are preserved.
+PYTHONPATH="$SOURCE/src" python3 - "$PUBLIC" "$PACKAGE/deploy/hiddify-unifi-nginx.conf" <<'PY'
+from pathlib import Path
+import sys
+from hiddify_unifi.panel_routes import legacy_ui_assets
+legacy_ui_assets(*map(Path, sys.argv[1:]))
+PY
+
 bash "$SOURCE/deploy/preview.sh" --check
 "$SOURCE/src/bin/hiddify-core" version >/dev/null || {
   echo "New compiled Core failed on-device executable check" >&2; exit 1;
@@ -113,10 +127,17 @@ restore() {
     done
     install -m 0755 "$TEMP/core" "$BIN"
     install -m 0600 "$TEMP/marker" "$MARKER"
-    rm -rf "$PACKAGE/lib/hiddify_unifi" "$PACKAGE/deploy" "$PUBLIC"
+    rm -rf "$PACKAGE/lib/hiddify_unifi" "$PACKAGE/deploy"
     cp -a "$TEMP/lib" "$PACKAGE/lib/hiddify_unifi"
     cp -a "$TEMP/deploy" "$PACKAGE/deploy"
-    cp -a "$TEMP/public" "$PUBLIC"
+    if [[ -d "$TEMP/public" ]]; then
+      install -d -m 0755 "$PUBLIC"
+      for asset in index.html app.js styles.css; do
+        if [[ -f "$TEMP/public/$asset" && ! -e "$PUBLIC/$asset" && ! -L "$PUBLIC/$asset" ]]; then
+          cp -a "$TEMP/public/$asset" "$PUBLIC/$asset"
+        fi
+      done
+    fi
     if [[ -f "$TEMP/tun-unit" ]]; then
       install -m 0644 "$TEMP/tun-unit" "$TUN_UNIT"
     else
@@ -156,7 +177,18 @@ cp -a "$BIN" "$TEMP/core"
 cp -a "$MARKER" "$TEMP/marker"
 cp -a "$PACKAGE/lib/hiddify_unifi" "$TEMP/lib"
 cp -a "$PACKAGE/deploy" "$TEMP/deploy"
-cp -a "$PUBLIC" "$TEMP/public"
+PYTHONPATH="$SOURCE/src" python3 - "$PUBLIC" "$PACKAGE/deploy/hiddify-unifi-nginx.conf" "$TEMP/public" <<'PY'
+from pathlib import Path
+import shutil
+import sys
+from hiddify_unifi.panel_routes import legacy_ui_assets
+public, template, backup = map(Path, sys.argv[1:])
+files = legacy_ui_assets(public, template)
+if files:
+    backup.mkdir(mode=0o700)
+    for path in files:
+        shutil.copy2(path, backup / path.name)
+PY
 if [[ -f "$TUN_UNIT" ]]; then cp -a "$TUN_UNIT" "$TEMP/tun-unit"; fi
 if [[ -d "$STATE/ui" ]]; then cp -a "$STATE/ui" "$TEMP/native-ui"; fi
 for unit in hiddify-unifi-client.service hiddify-unifi-panel.service \
@@ -195,7 +227,7 @@ binary, target = map(Path, sys.argv[1:])
 info = {"schema": 1, "owner": "hiddify-unifi-test",
         "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "distribution": "iskyneon/hiddify-unifi",
-        "release": "v0.3.4",
+        "release": "v0.3.5",
         "source_sha": "e2975bc3daf6a7571623637deebd9beb54fcfaba"}
 target.write_text(json.dumps(info, sort_keys=True) + "\n")
 target.chmod(0o600)
@@ -203,10 +235,17 @@ PY
 mv -f "$STATE/bin/.hiddify-unifi-core.json.stage" "$MARKER"
 PYTHONPATH="$SOURCE/src" python3 -m hiddify_unifi.native_ui --stage "$SOURCE/web/native-panel.js"
 
-rm -rf "$PACKAGE/lib/hiddify_unifi" "$PACKAGE/deploy" "$PUBLIC"
+# Check against the private rollback copies before deleting only the legacy
+# files. The old route template is retained in TEMP after deploy is replaced.
+PYTHONPATH="$SOURCE/src" python3 - "$PUBLIC" "$TEMP/deploy/hiddify-unifi-nginx.conf" "$TEMP/public" <<'PY'
+from pathlib import Path
+import sys
+from hiddify_unifi.panel_routes import remove_legacy_ui
+remove_legacy_ui(*map(Path, sys.argv[1:]))
+PY
+rm -rf "$PACKAGE/lib/hiddify_unifi" "$PACKAGE/deploy"
 cp -a "$SOURCE/src/hiddify_unifi" "$PACKAGE/lib/hiddify_unifi"
 cp -a "$SOURCE/deploy" "$PACKAGE/deploy"
-cp -a "$SOURCE/web" "$PUBLIC"
 for unit in hiddify-unifi-client.service hiddify-unifi-panel.service \
             hiddify-unifi-panel-maintain.service hiddify-unifi-panel-maintain.timer; do
   install -m 0644 "$SOURCE/deploy/$unit" "$SYSTEMD/$unit"
@@ -232,8 +271,8 @@ systemctl start "$TIMER"
 PYTHONPATH="$PACKAGE/lib" python3 -m hiddify_unifi.native_ui_sync --sync
 CHANGED=0
 QUIESCED=0
-echo "Hiddify UniFi v0.3.4 product upgraded successfully."
-echo "Core, subscriptions UI and control API updated together."
+echo "Hiddify UniFi v0.3.5 product upgraded successfully."
+echo "Core, native UniFi panel and control API updated together."
 echo "Existing UniFi VPN/PBR objects, WAN routes and AmneziaWG tunnels preserved."
-echo "Saved enabled connections resume automatically. Reload the Hiddify page."
+echo "Saved enabled connections resume automatically. Reload the UniFi page."
 

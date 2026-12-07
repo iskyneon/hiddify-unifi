@@ -1,6 +1,7 @@
 "use strict";
 // Render the shipped native component in an isolated, fully offline demo host.
 const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm"), {pathToFileURL} = require("node:url");
+const {execFileSync} = require("node:child_process");
 const {chromium} = require("playwright");
 const root = path.resolve(__dirname, "..");
 const output = path.resolve(process.env.PANEL_TOUR_DIR || path.join(root, "dist/panel-tour"));
@@ -17,12 +18,23 @@ const scenes = [
   {id: "events", title: "Connection and recovery events", duration: 3500},
   {id: "settings", title: "Health settings and versions", duration: 4000},
 ];
-let template = read("assets/demo/unifi-shell.html")
-  .replace('<script src="/fixture/react.js"></script>', () => inline(packageAsset("react", "umd/react.production.min.js")))
-  .replace('<script src="/fixture/react-dom.js"></script>', () => inline(packageAsset("react-dom", "umd/react-dom.production.min.js")))
-  .replace('<script src="/fixture/native-panel.js"></script>', () =>
-    inline('if (!location.hash.includes("/settings/vpn/hiddify")) location.hash = "/default/settings/vpn/hiddify";\n' + read("assets/demo/mock-api.js")) + "\n" + inline(read("web/native-panel.js")))
-  .replace("</body>", () => inline(read("assets/demo/storyboard.js")) + "\n</body>");
+// The retained download bundle owns the illustrative host, data and scene
+// navigation. Reuse those without restoring the removed demo source directory;
+// replace the embedded product module with the current shipped native panel.
+const archive = execFileSync("python3", ["-c", "import sys,zipfile; sys.stdout.write(zipfile.ZipFile(sys.argv[1]).read('index.html').decode())", path.join(root, "assets/panel-tour.zip")], {encoding: "utf8", maxBuffer: 2 * 1024 * 1024});
+const embedded = [...archive.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match => match[1]);
+if (embedded.length !== 7 || !embedded[3].includes("HiddifyDemo") || !embedded[4].includes("i.d(t,{A:()=>Panel})")) throw new Error("Unexpected offline demo archive");
+const nativePanel = read("web/native-panel.js"), version = /UI_VERSION="([^"]+)"/.exec(nativePanel)[1];
+const replacements = [
+  packageAsset("react", "umd/react.production.min.js"),
+  packageAsset("react-dom", "umd/react-dom.production.min.js"),
+  embedded[2].replace("attributes.className = 'native-button ' + (props.variant || 'default');", "attributes.className = ['native-button', props.variant || 'primary', props.className || ''].join(' ');"),
+  embedded[3].replace(/version: "[0-9.]+"/g, 'version: "' + version + '"'),
+  nativePanel, embedded[5], embedded[6],
+];
+let index = 0;
+let template = archive.replace(/<script>[\s\S]*?<\/script>/g, () => inline(replacements[index++]));
+template = template.replace("</head>", '<style>.native-button.danger{color:#fff;background:#e04c54;border-color:#e04c54}.native-button.danger:hover:not(:disabled){background:#c83c45;border-color:#c83c45}.native-button:disabled{opacity:.35}</style></head>');
 // Inline code is inserted through callbacks: replacement-string $ tokens must
 // never rewrite JavaScript. Parse the actual embedded scripts before capture.
 for (const [index, script] of [...template.matchAll(/<script>([\s\S]*?)<\/script>/g)].entries())

@@ -30,6 +30,5 @@ jobs:
           PYTHONPATH=src python3 -m unittest discover -s tests -q
           python3 -m compileall -q src/hiddify_unifi
           node --check web/native-panel.js
-          node --check web/app.js
           bash -n scripts/test_native_host_wg_tun.sh
           test ! -f /tmp/hiddify-unifi-generated-marker

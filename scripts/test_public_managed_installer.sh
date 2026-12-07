@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Disposable ARM64 GitHub runner only. Exercise the public tag-pinned
+# Disposable ARM64 GitHub runner only. Exercise the public stable latest
 # bootstrap and release downloads against a simulated, Amnezia-free UniFi.
 # No GitHub API token, artifact download, or authorization header is used.
 set -Eeuo pipefail
@@ -17,15 +17,15 @@ umask 077
   echo "PRODUCT_TAG must identify the published product version" >&2
   exit 2
 }
-for program in curl sha256sum python3 sudo wg; do
+for program in curl cmp sha256sum python3 sudo wg; do
   command -v "$program" >/dev/null || { echo "Missing public installer proof dependency: $program" >&2; exit 2; }
 done
 
 cd "$GITHUB_WORKSPACE"
 PRODUCT_VERSION="${PRODUCT_TAG#v}"
-BASELINE_TAG="v0.3.3"
+BASELINE_TAG="v0.3.4"
 BASELINE_VERSION="${BASELINE_TAG#v}"
-BOOTSTRAP_URL="https://raw.githubusercontent.com/iskyneon/hiddify-unifi/$PRODUCT_TAG/install.sh"
+BOOTSTRAP_URL="https://github.com/iskyneon/hiddify-unifi/releases/latest/download/install.sh"
 PROOF_DIR="$(mktemp -d "$RUNNER_TEMP/public-managed-installer.XXXXXX")"
 MOCK_PATH="$PROOF_DIR/fake-bin:$PATH"
 SNAPSHOT="$PROOF_DIR/unifi-ui-originals"
@@ -41,6 +41,23 @@ cleanup() {
   sudo rm -rf "$PROOF_DIR"
 }
 trap cleanup EXIT
+
+LATEST_URL="$(curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 \
+  --output /dev/null --write-out '%{url_effective}' \
+  https://github.com/iskyneon/hiddify-unifi/releases/latest)"
+[[ "$LATEST_URL" == "https://github.com/iskyneon/hiddify-unifi/releases/tag/$PRODUCT_TAG" ]] || {
+  echo "FAIL: the public latest release does not resolve to the expected product tag" >&2
+  exit 1
+}
+echo "PASS: the anonymous latest release resolves to the expected product tag"
+
+download_bootstrap() {
+  curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 "$BOOTSTRAP_URL" -o "$1"
+  cmp -s install.sh "$1" || {
+    echo "FAIL: the public latest bootstrap differs from the checked-out release installer" >&2
+    exit 1
+  }
+}
 
 test ! -e /data/awg-native
 test ! -e /opt/hiddify-unifi
@@ -121,16 +138,21 @@ assert not Path('/data/awg-native').exists()
 print('PASS: published version, Core digest, managed service ownership and expected connection state verified')
 PY
   sudo test -x /data/hiddify-native/bin/hiddify-core
-  sudo test -f /usr/share/hiddify-unifi-panel/index.html
+  sudo test -f /data/hiddify-native/ui/native-panel.js
+  if [[ "$expected_tag" == "$PRODUCT_TAG" ]]; then
+    for old_asset in index.html app.js styles.css; do
+      sudo test ! -e "/usr/share/hiddify-unifi-panel/$old_asset"
+    done
+  fi
 }
 
 # This is the user's download-then-run command, with sudo and a fake
 # service/controller PATH supplied solely by this disposable gateway fixture.
 # curl receives no GitHub token or authorization header.
-curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 "$BOOTSTRAP_URL" \
-  -o /tmp/hiddify-install.sh && sudo env PATH="$MOCK_PATH" bash /tmp/hiddify-install.sh
+download_bootstrap /tmp/hiddify-install.sh
+sudo env PATH="$MOCK_PATH" bash /tmp/hiddify-install.sh
 verify_installed
-echo "PASS: anonymous public tag bootstrap selected a fresh installation without Amnezia"
+echo "PASS: anonymous public latest bootstrap selected a fresh installation without Amnezia"
 
 # Also exercise the actual previously released Beta package before upgrading,
 # not only a newer package with a simulated old interface/configuration.
@@ -340,8 +362,8 @@ sudo env PATH="$MOCK_PATH" PYTHONPATH=/opt/hiddify-unifi/lib \
 sudo env PATH="$MOCK_PATH" python3 scripts/create_unifi_ui_fixture.py legacy-ui --root / \
   --snapshot "$SNAPSHOT" --version "$BASELINE_VERSION"
 touch "$PROOF_DIR/fake-bin/legacy-client-active"
-curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 "$BOOTSTRAP_URL" \
-  -o /tmp/hiddify-install.sh && sudo env PATH="$MOCK_PATH" bash /tmp/hiddify-install.sh
+download_bootstrap /tmp/hiddify-install.sh
+sudo env PATH="$MOCK_PATH" bash /tmp/hiddify-install.sh
 test ! -f "$PROOF_DIR/fake-bin/legacy-client-active"
 test ! -f "$PROOF_DIR/fake-bin/unexpected-managed-start"
 verify_installed fixture
@@ -351,8 +373,8 @@ echo "PASS: the same default public command upgraded an owned installation and s
 
 sudo env PYTHONPATH=/opt/hiddify-unifi/lib \
   python3 "$PROOF_DIR/managed-fixture.py" remove-fixture /data/hiddify-native "$PROOF_DIR/managed-expected.json"
-curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 "$BOOTSTRAP_URL" \
-  -o /tmp/hiddify-install.sh && sudo env PATH="$MOCK_PATH" bash /tmp/hiddify-install.sh --remove
+download_bootstrap /tmp/hiddify-install.sh
+sudo env PATH="$MOCK_PATH" bash /tmp/hiddify-install.sh --remove
 for unit in hiddify-unifi-client.service hiddify-unifi-panel.service \
             hiddify-unifi-tun@.service hiddify-unifi-connections.service \
             hiddify-unifi-connection@.service; do
@@ -370,8 +392,7 @@ echo "PASS: explicit public removal restored exact stock JavaScript, portal and 
 
 # Download separately before the negative check: a failed HTTP request must
 # not be mistaken for the bootstrap correctly refusing a partial installation.
-curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 "$BOOTSTRAP_URL" \
-  -o "$PROOF_DIR/partial-bootstrap.sh"
+download_bootstrap "$PROOF_DIR/partial-bootstrap.sh"
 sudo install -d -m 0700 /opt/hiddify-unifi
 PARTIAL_CREATED=1
 printf 'public installer partial-footprint sentinel\n' \
