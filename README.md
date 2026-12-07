@@ -2,8 +2,6 @@
 
 ![Hiddify UniFi panel](assets/panel.gif)
 
-The product tour uses illustrative data. [Download the HTML demo and screenshots](assets/panel-tour.zip).
-
 **Native Hiddify VPN client integration for UniFi gateways.**
 
 Manage subscription servers through native UniFi VPN profiles, assign routing policies, select healthy servers automatically, and monitor connection events and availability.
