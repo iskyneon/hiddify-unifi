@@ -1,0 +1,99 @@
+# Native UniFi VPN/PBR pilot (disabled-only)
+
+This module is **not an installer**, is **not called by the CLI**, and is
+**not enabled on any UDM Pro**. It provides a tested integration mechanism
+that a future trusted local UniFi administrator panel can invoke after
+a hardware compatibility check. This prevents accidental production
+routing changes while developing.
+
+## Concrete API operations
+
+The local-only adapter in src/hiddify_unifi/unifi_api.py connects to
+127.0.0.1:8081 and supports only these endpoints:
+
+| Action | Local UniFi Network endpoint |
+| --- | --- |
+| Read networks / clients | GET /api/s/default/rest/networkconf |
+| Create **disabled** native WG client | POST /api/s/default/rest/networkconf |
+| Delete owned client | DELETE /api/s/default/rest/networkconf/{id} |
+| Read PBR policies | GET /v2/api/site/default/trafficroutes |
+| Create **disabled** PBR | POST /v2/api/site/default/trafficroutes |
+| Delete owned PBR | DELETE /v2/api/site/default/trafficroutes/{id} |
+
+The backend includes only session identity/CSRF metadata supplied by a
+previously authenticated local UniFi admin panel. No caller-supplied arbitrary
+API paths, admin credentials, cookies or reverse proxy URLs are accepted.
+There is no production service exposing this module yet.
+
+## Planned transaction
+
+NativePilot.plan(slot, name, kind, value) verifies:
+
+1. Locally staged bridge keys and their 0600 digest/ownership marker.
+2. Actual native WireGuard client identity via UDAPI; stale or foreign
+   entries cause refusal, even if names match.
+3. No existing profile with hiddify-unifi-{slot}.conf filename.
+4. Existing active native VPN client count below the known four-active limit.
+5. Existing enabled PBR has no overlapping all-traffic target.
+6. Exactly one specific target is selected:
+   NETWORK with an existing corporate/vlan-only network ID, or
+   CLIENT with an explicitly chosen client MAC.
+   **ALL_CLIENTS is intentionally unsupported.**
+
+NativePilot.apply_disabled(..., confirmed=True) creates the native VPN client
+first with enabled=false, then creates the PBR with enabled=false and
+kill_switch_enabled=true. Neither operation automatically routes traffic.
+
+Before proceeding it verifies each returned ID and reads the created record
+back. A private 0600 journal records partial progress, including owner
+marker and object IDs; a second apply is rejected until reconciliation.
+
+If an API call is ambiguous (e.g. a timeout after the server accepted a
+request), the code does NOT blindly retry, guess IDs or delete an unknown
+resource. The journal and any disabled resources stay for manual inspection.
+
+## Rollback
+
+NativePilot.rollback_disabled(..., confirmed=True) first confirms:
+
+- Journal ownership and unchanged local staged config digest
+- Exact stored native profile ID, owner marker, purpose, VPN type, disabled state
+- Exact PBR ID, owner description, target, kill switch and disabled state
+- No additional foreign PBR rules reference the profile
+- No native cryptographic identity conflict
+
+Only then delete the owned PBR and verify it disappeared, followed by the
+owned native VPN client. A crash partway through rollback can be retried
+using the remaining journal, but **changed or active resources refuse removal**.
+
+## Not implemented yet
+
+- Authentication bridge from the UniFi browser session to this adapter
+- Actual enabling/disabling VPN clients or PBR rules
+- Production namespace egress, bridge listener lifecycle and supervisor
+- UniFi OS and Network 11.1.61 hardware validation
+- Automatic rollback of already-enabled policies, if later supported
+- Dashboard and production installer
+
+Do **not** call apply_disabled() against a live gateway until the related
+local admin interface validates the actual logged-in administrator and
+the dataplane is installed. The current module and tests run only with a
+mock API, so no remote profile has been created.
+
+## Test coverage
+
+Offline tests: tests/test_unifi_api.py and tests/test_unifi_pilot.py.
+
+Run:
+    python3 -m unittest discover -s tests -v
+
+These tests simulate a UniFi Network backend and verify: read-only planning,
+disabled create, readback, duplicate refusal, key mismatch, occupied active
+client slots, overlapping PBR, strong kill-switch field, partial write
+failures, abort on changed/active objects, scoped rollback and no secret
+leakage.
+
+References:
+- https://help.ui.com/hc/en-us/articles/16357883221015-UniFi-Gateway-WireGuard-VPN-Client
+- https://help.ui.com/hc/en-us/articles/12566175125783-UniFi-Gateway-Policy-Based-Routing
+- https://github.com/iskyneon/amnezia-unifi/blob/main/src/panel_common.py
