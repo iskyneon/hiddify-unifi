@@ -123,8 +123,8 @@ class PanelAuthTests(unittest.TestCase):
         status, body = self.request("POST", "/plan",
                                     {**self.admin, **self.csrf},
                                     {"subscription": "https://private-url/token"})
-        self.assertEqual(status, 200)
-        # The fake merely receives the submitted plan; the response never echoes it.
+        self.assertEqual(status, 400)
+        # The handler returns a sanitized error, never the malformed request.
         self.assertNotIn("private-url", json.dumps(body))
 
     def test_static_ui_never_uses_innerhtml_to_render_untrusted_names(self):
