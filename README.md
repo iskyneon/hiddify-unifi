@@ -253,10 +253,10 @@ The [managed WireGuard workflow](.github/workflows/managed-wireguard.yml) checks
 
 See [Development](docs/development.md) for local checks, package construction, source pins and the scope of gateway acceptance. Detailed release changes are recorded under [docs/releases](docs/releases).
 
-## Upstream
+## Upstream and forks
 
 - [Hiddify Core](https://github.com/hiddify/hiddify-core)
 - [Hiddify sing-box](https://github.com/hiddify/hiddify-sing-box)
-- [Amnezia UniFi](https://github.com/iskyneon/amnezia-unifi) — connection and native UI workflow reference
+- [Amnezia UniFi](https://github.com/iskyneon/amnezia-unifi)
 
 Independent community project, not affiliated with Ubiquiti or Hiddify.
