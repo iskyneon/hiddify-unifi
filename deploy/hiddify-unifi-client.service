@@ -29,7 +29,7 @@ Environment=HOME=/data/hiddify-native/runtime
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 ReadWritePaths=/data/hiddify-native/runtime
 MemoryMax=768M
 

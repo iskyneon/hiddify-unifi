@@ -143,6 +143,17 @@ class ClientRuntimeTests(unittest.TestCase):
                    return_value=response):
             self.assertFalse(self.client.test()["ok"])
 
+    def test_core_service_netlink_readonly_and_no_routing_caps(self):
+        unit = (Path(__file__).resolve().parents[1]
+                / "deploy/hiddify-unifi-client.service").read_text()
+        # Sing-box enumerates network interfaces via netlink even for local
+        # SOCKS5. The process must still have no CAP_NET_ADMIN.
+        self.assertIn("AF_NETLINK", unit)
+        self.assertIn("CapabilityBoundingSet=\n", unit)
+        self.assertIn("AmbientCapabilities=\n", unit)
+        self.assertIn("Restart=no", unit)
+        self.assertIn("Environment=HOME=/data/hiddify-native/runtime", unit)
+
     def test_requires_core_for_import_and_start(self):
         self.core.unlink()
         with self.assertRaises(ClientError):
