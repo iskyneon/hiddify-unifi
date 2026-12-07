@@ -60,7 +60,35 @@ else:
     compose("# Shared UniFi locations\n# AWG-NATIVE-BEGIN\n# AWG-NATIVE-END\n", template)
     print("UniFi nginx not mounted: static route composition only")
 PY
-  PYTHONPATH="$SOURCE/src" python3 -m unittest discover -s "$SOURCE/tests" -q
+  # No test server, socket-bound fixtures, unittest runner, or SDK compilation
+  # must run on a production UniFi OS. These belong solely to GitHub Actions.
+  # Syntax-check files from the verified release without executing them.
+  python3 - "$SOURCE" <<'PY'
+import ast
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+package = root / "src/hiddify_unifi"
+if not package.is_dir() or package.is_symlink():
+    raise SystemExit("Hiddify application sources are missing")
+sources = sorted(package.glob("*.py"))
+if not sources:
+    raise SystemExit("Hiddify application sources are empty")
+for file in sources:
+    if file.is_symlink() or not file.is_file():
+        raise SystemExit("Unrecognized Python source path")
+    ast.parse(file.read_text(encoding="utf-8"), filename=str(file))
+
+for name in ("web/index.html", "web/app.js", "web/native-panel.js",
+             "web/styles.css", "deploy/hiddify-unifi-client.service",
+             "deploy/hiddify-unifi-panel.service",
+             "src/bin/versions.json", "src/bin/hiddify-core"):
+    file = root / name
+    if not file.is_file() or file.is_symlink():
+        raise SystemExit("Incomplete Hiddify application package: " + name)
+print("Application sources and bundled assets: compatible")
+PY
   if command -v node >/dev/null; then node --check "$SOURCE/web/app.js"; node --check "$SOURCE/web/native-panel.js"; fi
   echo "Preflight passed; nothing installed or changed."
   exit 0

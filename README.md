@@ -20,7 +20,7 @@ used to verify the one-command test installation.
 
 ## Native UniFi Network integration (AmneziaWG-cooperative)
 
-**Hiddify UniFi v0.1.0-alpha.2** includes its own React module,
+**Hiddify UniFi v0.1.0-alpha.3** includes its own React module,
 [web/native-panel.js](web/native-panel.js), with native UniFi controls.
 The module is staged in private Hiddify-owned storage and never writes
 vendor JS or AmneziaWG-owned patched assets.
@@ -47,7 +47,7 @@ process failure still needs on-device verification.
 The one-command bootstrap is [install.sh](install.sh).
 Like `amnezia-unifi`, our ARM64 binary is committed to
 [src/bin/hiddify-core](src/bin/hiddify-core), and the complete product
-is published as **[Hiddify UniFi v0.1.0-alpha.2](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.2)**.
+is published as **[Hiddify UniFi v0.1.0-alpha.3](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.3)**.
 The installer downloads one verified `.run` containing the precompiled Core,
 Python backend, HTML/CSS/JS panel and systemd services. It installs a hardened
 systemd service and the authenticated UniFi companion web panel. The client

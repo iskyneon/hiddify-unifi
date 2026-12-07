@@ -2,7 +2,7 @@
 
 This is the **first installable client**, not the previous monitoring-only panel.
 It downloads our **complete application release**
-([Hiddify UniFi v0.1.0-alpha.2](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.2)),
+([Hiddify UniFi v0.1.0-alpha.3](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.3)),
 with the precompiled Core in `src/bin`, validates the .run SHA-256 and embedded
 Core binary provenance, then installs an isolated
 systemd service and adds a local web panel behind UniFi's authenticated nginx
@@ -138,7 +138,7 @@ local client and the authenticated UI work on a real device.
 
 ## Native Settings → VPN with Amnezia UniFi 0.5.1
 
-Hiddify UniFi v0.1.0-alpha.2 stages its own native module at
+Hiddify UniFi v0.1.0-alpha.3 stages its own native module at
 `/data/hiddify-native/ui/native-panel.js` with a SHA-256 manifest.
 AmneziaWG v0.5.1's existing UI patch engine reads and composes it.
 No second patcher overwrites UniFi's vendor bundles.

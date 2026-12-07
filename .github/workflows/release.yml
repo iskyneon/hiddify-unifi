@@ -20,10 +20,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  VERSION: "0.1.0-alpha.2"
+  VERSION: "0.1.0-alpha.3"
   UPSTREAM_COMMIT: "e2975bc3daf6a7571623637deebd9beb54fcfaba"
-  BUNDLE: "hiddify-unifi-v0.1.0-alpha.2.run"
-  PRODUCT_TAG: "v0.1.0-alpha.2"
+  BUNDLE: "hiddify-unifi-v0.1.0-alpha.3.run"
+  PRODUCT_TAG: "v0.1.0-alpha.3"
 
 jobs:
   product:
@@ -95,7 +95,7 @@ jobs:
           item = data["components"]["hiddify-core"]
           assert item["source_commit"] == "e2975bc3daf6a7571623637deebd9beb54fcfaba"
           item["binary_sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
-          item["product_release"] = "v0.1.0-alpha.2"
+          item["product_release"] = "v0.1.0-alpha.3"
           item["bundled"] = True
           data["architecture"] = "linux/arm64"
           meta.write_text(json.dumps(data, indent=2) + "\n")
