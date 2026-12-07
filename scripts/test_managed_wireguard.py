@@ -326,7 +326,10 @@ def main() -> int:
     if wanted not in {"ws", "xhttp"}:
         raise ProofError("A WS or XHTTP transport matrix entry is required")
     target_ip = socket.getaddrinfo(HTTPS_HOST, 443, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
-    with tempfile.TemporaryDirectory(prefix="managed-wg-", dir=os.environ["RUNNER_TEMP"]) as temporary:
+    # RUNNER_TEMP is runner-owned and may be 0700. After dropping DAC_OVERRIDE,
+    # uid 0 cannot traverse that foreign private parent. /tmp plus a root-owned
+    # 0700 child matches the product's root-owned /data/hiddify-native tree.
+    with tempfile.TemporaryDirectory(prefix="managed-wg-", dir="/tmp") as temporary:
         directory = Path(temporary)
         (directory / "bin").mkdir(mode=0o700)
         (directory / "bin" / "hiddify-core").symlink_to(core)
