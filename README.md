@@ -6,8 +6,20 @@ used by [Amnezia UniFi](https://github.com/iskyneon/amnezia-unifi).
 **This development branch replaces alpha.5's local-proxy/disabled-profile
 workflow with saved native connections. It is not a published gateway-verified
 release.** The published [alpha.5 release](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.5)
-does not provide this lifecycle. The public `install.sh` still selects alpha.5;
-it does not install this development branch.
+does not provide this lifecycle. The main-branch bootstrap still selects alpha.5;
+use the version-pinned command below for this development prerelease.
+
+## Install or upgrade this version
+
+Run as root on the UniFi gateway:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/iskyneon/hiddify-unifi/v0.1.0-alpha.6-dev.1/install.sh -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh
+```
+
+The same command installs on a clean gateway or upgrades an existing complete
+Hiddify installation. It downloads the full precompiled package, checks SHA-256
+and preserves subscriptions. See the [release notes](docs/releases/v0.1.0-alpha.6-dev.1.md).
 
 ## The connection model
 
