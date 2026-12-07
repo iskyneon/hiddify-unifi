@@ -176,7 +176,8 @@ class NativePilot:
         except (OSError, ValueError) as exc:
             raise ProvisionError("Invalid local bridge staging marker") from exc
         raw = file.read_bytes()
-        if (marker.get("schema") != 1 or marker.get("slot") != slot
+        if (not isinstance(marker, dict) or marker.get("schema") != 1
+                or marker.get("slot") != slot
                 or marker.get("status") != "staged-only"
                 or marker.get("native_config_sha256") != hashlib.sha256(raw).hexdigest()):
             raise ProvisionError("Staged WireGuard bridge identity changed; refusing provision")
