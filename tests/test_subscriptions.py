@@ -99,7 +99,7 @@ class SubscriptionTests(unittest.TestCase):
     def test_structured_core_diagnostic_prefix(self):
         from hiddify_unifi.subscriptions import parse_config_with_core
         from unittest.mock import patch
-        output = b'Convert using singbox\\n{"outbounds":[{"type":"vless","tag":"NL"}]}'
+        output = b'Convert using singbox\n{"outbounds":[{"type":"vless","tag":"NL"}]}'
         with patch("hiddify_unifi.subscriptions.subprocess.run") as run:
             run.return_value.returncode = 0
             run.return_value.stdout = output
