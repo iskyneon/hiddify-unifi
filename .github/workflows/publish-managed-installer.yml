@@ -7,7 +7,7 @@ on:
       - .github/workflows/publish-managed-installer.yml
       - install.sh
       - scripts/test_public_managed_installer.sh
-      - docs/releases/v0.1.0-alpha.6-dev.2.md
+      - docs/releases/v0.1.0-alpha.6-dev.3.md
   workflow_dispatch:
 
 permissions:
@@ -15,17 +15,17 @@ permissions:
   actions: read
 
 concurrency:
-  group: publish-hiddify-alpha6-dev2
+  group: publish-hiddify-alpha6-dev3
   cancel-in-progress: false
 
 env:
-  PRODUCT_TAG: v0.1.0-alpha.6-dev.2
-  SOURCE_SHA: 85cacdb9087fe376804c305b826b280148b538fb
-  SOURCE_RUN: "47881541393"
-  SOURCE_ARTIFACT: "16088237381"
-  ARTIFACT_SHA256: 21e060657379fa6c51733273db2d20fcad3240a4304658c87c839762614df78c
-  BUNDLE: hiddify-unifi-v0.1.0-alpha.6-dev.2.run
-  CHECKSUM: hiddify-unifi-v0.1.0-alpha.6-dev.2.sha256
+  PRODUCT_TAG: v0.1.0-alpha.6-dev.3
+  SOURCE_SHA: 32d9ff471efd6a2eb6a09a33d63411025ac3f051
+  SOURCE_RUN: "47886406583"
+  SOURCE_ARTIFACT: "16088828753"
+  ARTIFACT_SHA256: e9c878cd62fbb0a0fd76d44717e840f7e89e9444603d507500ed13c6cd864748
+  BUNDLE: hiddify-unifi-v0.1.0-alpha.6-dev.3.run
+  CHECKSUM: hiddify-unifi-v0.1.0-alpha.6-dev.3.sha256
 
 jobs:
   publish:
@@ -62,7 +62,7 @@ jobs:
           print('PASS: artifact belongs to the successful listener, policy-routed WS/XHTTP and package run')
           PY
           git diff --exit-code "$SOURCE_SHA" "$GITHUB_SHA" -- \
-            src/hiddify_unifi src/bin deploy web src/build.py scripts/product_loader.sh.in
+            src/hiddify_unifi src/bin deploy web src/build.py scripts/product_loader.sh.in scripts/sync_policy_core.py
           echo "PASS: runtime and packaging inputs are unchanged from the tested build"
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT/zip" > "$RUNNER_TEMP/verified-artifact.zip"
           printf '%s  %s\n' "$ARTIFACT_SHA256" "$RUNNER_TEMP/verified-artifact.zip" | sha256sum -c -
