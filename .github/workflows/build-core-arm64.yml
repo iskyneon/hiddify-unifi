@@ -22,8 +22,10 @@ env:
 
 jobs:
   build:
-    name: Compile from upstream source, test on native ARM64
+    name: Compile, test and publish source-built ARM64 package
     runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write
     timeout-minutes: 85
     steps:
       - name: Checkout pinned Hiddify Core v6.0.0 source
@@ -125,39 +127,22 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  publish:
-    name: Publish compiled binary as own GitHub Release
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - name: Download verified GitHub Actions build artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: hiddify-unifi-core-v6.0.0-arm64-source-build-b1
-          path: dist
-      - name: Verify checksum before publishing
-        run: |
-          set -Eeuo pipefail
-          cd dist
-          sha256sum -c SHA256SUMS
-      - name: Publish immutable test release (do not overwrite existing)
+      - name: Publish directly from successful source-build job
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
         run: |
           set -Eeuo pipefail
+          ( cd dist && sha256sum -c SHA256SUMS )
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release already exists; refusing to overwrite build $RELEASE_TAG" >&2
-            exit 1
+            echo "The immutable source-build Release already exists; no files overwritten."
+            exit 0
           fi
           gh release create "$RELEASE_TAG" \
             "dist/$BUNDLE" dist/SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Hiddify Core v6.0.0 · ARM64 source build b1" \
-            --notes "Compiled on GitHub Actions ARM64 from upstream pinned commit e2975bc3daf6a7571623637deebd9beb54fcfaba. No device-side compilation. Experimental Hiddify UniFi test client only, not production routing." \
+            --notes "Compiled by iskyneon/hiddify-unifi GitHub Actions from pinned hiddify/hiddify-core commit e2975bc3daf6a7571623637deebd9beb54fcfaba. No device-side compilation. Experimental test client only." \
             --prerelease
-          echo "Published compiled ARM64 package in this repository's Releases."
+          echo "Published Hiddify UniFi source-built binary; no second artifact transfer."
