@@ -1,11 +1,7 @@
-name: Build Hiddify Core ARM64 from pinned source and publish
+name: Verify Hiddify Core ARM64 (build artifact only)
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/build-core-arm64.yml"
 
 permissions:
   contents: read
@@ -17,15 +13,13 @@ concurrency:
 env:
   CORE_TAG: v6.0.0
   CORE_COMMIT: e2975bc3daf6a7571623637deebd9beb54fcfaba
-  RELEASE_TAG: core-v6.0.0-arm64-b1
   BUNDLE: hiddify-unifi-core-v6.0.0-linux-arm64.tar.gz
 
 jobs:
   build:
-    name: Compile, test and publish source-built ARM64 package
+    name: Compile and test ARM64 Core (not a product release)
     runs-on: ubuntu-24.04-arm
-    permissions:
-      contents: write
+
     timeout-minutes: 85
     steps:
       - name: Checkout pinned Hiddify Core v6.0.0 source
@@ -127,22 +121,3 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish directly from successful source-build job
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -Eeuo pipefail
-          ( cd dist && sha256sum -c SHA256SUMS )
-          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "The immutable source-build Release already exists; no files overwritten."
-            exit 0
-          fi
-          gh release create "$RELEASE_TAG" \
-            "dist/$BUNDLE" dist/SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --title "Hiddify Core v6.0.0 · ARM64 source build b1" \
-            --notes "Compiled by iskyneon/hiddify-unifi GitHub Actions from pinned hiddify/hiddify-core commit e2975bc3daf6a7571623637deebd9beb54fcfaba. No device-side compilation. Experimental test client only." \
-            --prerelease
-          echo "Published Hiddify UniFi source-built binary; no second artifact transfer."

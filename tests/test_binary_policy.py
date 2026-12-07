@@ -55,8 +55,13 @@ class BinaryBuildPolicyTests(unittest.TestCase):
         self.assertIn("CGO_ENABLED:", workflow)
         self.assertIn("go build", workflow)
         self.assertIn("go-version-file: upstream/go.mod", workflow)
-        self.assertIn("gh release create", workflow)
+        self.assertNotIn("gh release create", workflow)
         self.assertIn("sha256sum", workflow)
+        product = (ROOT / ".github/workflows/release.yml").read_text()
+        self.assertIn("src/bin/hiddify-core", product)
+        self.assertIn("git add -f src/bin/hiddify-core", product)
+        self.assertIn("src/build.py", product)
+        self.assertIn("gh release create", product)
 
 
 if __name__ == "__main__":
