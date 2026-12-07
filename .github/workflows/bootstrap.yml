@@ -34,10 +34,11 @@ jobs:
           grep -q '^CapabilityBoundingSet=$' deploy/hiddify-unifi-client.service
           grep -q 'hiddify-core srun' deploy/hiddify-unifi-client.service
           grep -q '^ReadWritePaths=.*hiddify-native' deploy/hiddify-unifi-panel.service
-      - name: Download real public GitHub archive and execute safe preflight
+      - name: Run next-version preflight before immutable product release exists
         run: |
           set -Eeuo pipefail
-          bash install.sh --check
+          bash deploy/preview.sh --check
+          echo "Published-version one-command download is tested after the release job finishes"
       - name: Confirm bootstrap does not install a gateway panel
         run: |
           set -Eeuo pipefail

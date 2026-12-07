@@ -58,10 +58,10 @@ jobs:
           SH
           chmod 755 "$RUNNER_TEMP/fake-bin/systemctl" "$RUNNER_TEMP/fake-bin/nginx"
           echo "MOCK_PATH=$RUNNER_TEMP/fake-bin:$PATH" >> "$GITHUB_ENV"
-      - name: Real one-command Core and web install
+      - name: Install bundled Core and web before the release is published
         run: |
           set -Eeuo pipefail
-          sudo env PATH="$MOCK_PATH" bash install.sh --install-test
+          sudo env PATH="$MOCK_PATH" bash deploy/test-client.sh --install
           sudo test -x /data/hiddify-native/bin/hiddify-core
           sudo test -f /usr/share/hiddify-unifi-panel/index.html
           sudo test -f /etc/systemd/system/hiddify-unifi-client.service
@@ -90,7 +90,7 @@ jobs:
           old.pop("source_sha", None)
           marker.write_text(json.dumps(old) + "\n")
           PY
-          sudo env PATH="$MOCK_PATH" bash install.sh --upgrade-test
+          sudo env PATH="$MOCK_PATH" bash deploy/upgrade-product.sh
           sudo /data/hiddify-native/bin/hiddify-core version >/dev/null
           sudo python3 - <<'PY'
           from pathlib import Path
@@ -108,7 +108,7 @@ jobs:
       - name: Test one-command removal and exact AWG nginx preservation
         run: |
           set -Eeuo pipefail
-          sudo env PATH="$MOCK_PATH" bash install.sh --remove-test
+          sudo env PATH="$MOCK_PATH" bash deploy/test-client.sh --remove
           test ! -f /etc/systemd/system/hiddify-unifi-client.service
           test ! -f /etc/systemd/system/hiddify-unifi-panel.service
           test ! -f /data/hiddify-native/bin/hiddify-core
