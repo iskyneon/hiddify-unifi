@@ -102,6 +102,8 @@ jobs:
           python3 -m compileall -q src tests
           PYTHONPATH=src python3 -m unittest discover -s tests -q
           node --check web/app.js
+          # The product bundles an actual precompiled Core, backend and browser.
+          test -x src/bin/hiddify-core
           bash -n install.sh
           for script in deploy/*.sh; do bash -n "$script"; done
           python3 src/build.py
