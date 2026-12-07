@@ -1,0 +1,123 @@
+"""Offline local UniFi HTTP adapter contract tests.
+
+The real socket client is fully mocked; no controller is contacted.
+"""
+import json
+import unittest
+from unittest.mock import patch
+
+from hiddify_unifi.unifi_api import (
+    LocalUniFiAPI, UniFiAPIError, extract_created, extract_list,
+    NETWORK_PATH, ROUTE_PATH,
+)
+
+
+class Response:
+    def __init__(self, value, status=200):
+        self.status = status
+        self.payload = (json.dumps(value).encode("utf-8")
+                        if not isinstance(value, bytes) else value)
+
+    def read(self, length):
+        return self.payload[:length]
+
+
+class Connection:
+    responses = []
+    calls = []
+
+    def __init__(self, host, port, timeout=30):
+        assert (host, port) == ("127.0.0.1", 8081)
+        self.calls.append(("connect", host, port, timeout))
+
+    def request(self, method, path, body=None, headers=None):
+        self.calls.append(("request", method, path, body, headers))
+
+    def getresponse(self):
+        return self.responses.pop(0)
+
+    def close(self):
+        self.calls.append(("close",))
+
+
+class HTTPContractTests(unittest.TestCase):
+    def setUp(self):
+        Connection.responses = []
+        Connection.calls = []
+        hook = patch("hiddify_unifi.unifi_api.http.client.HTTPConnection", Connection)
+        hook.start()
+        self.addCleanup(hook.stop)
+        self.api = LocalUniFiAPI({"id": "test_admin_123", "role": "owner"})
+
+    def test_reads_both_legacy_and_v2_json_shapes(self):
+        Connection.responses += [
+            Response({"meta": {"rc": "ok"}, "data": [{"_id": "a" * 24}]}),
+            Response([{"_id": "b" * 24, "kill_switch_enabled": True}]),
+        ]
+        self.assertEqual(self.api.networks()[0]["_id"], "a" * 24)
+        self.assertEqual(self.api.routes()[0]["_id"], "b" * 24)
+        requests = [r for r in Connection.calls if r[0] == "request"]
+        self.assertEqual([x[1:3] for x in requests],
+                         [("GET", NETWORK_PATH), ("GET", ROUTE_PATH)])
+        for x in requests:
+            headers = x[4]
+            self.assertEqual(headers["X-UserId"], "test_admin_123")
+            self.assertEqual(headers["X-UserRole"], "owner")
+            self.assertEqual(headers["X-Expected-Csrf-Token"],
+                             headers["X-Provided-Csrf-Token"])
+
+    def test_creates_disabled_network_and_pbr_with_local_adapter(self):
+        Connection.responses += [
+            Response({"meta": {"rc": "ok"}, "data": [{"_id": "c" * 24}]}),
+            Response({"_id": "d" * 24}),
+        ]
+        network = {"enabled": False, "name": "Hiddify VPN",
+                   "wireguard_client_configuration_file": "SECRET"}
+        route = {"enabled": False, "kill_switch_enabled": True,
+                 "network_id": "c" * 24}
+        self.assertEqual(self.api.create_network(network)["_id"], "c" * 24)
+        self.assertEqual(self.api.create_route(route)["_id"], "d" * 24)
+        calls = [r for r in Connection.calls if r[0] == "request"]
+        self.assertEqual([x[1:3] for x in calls],
+                         [("POST", NETWORK_PATH), ("POST", ROUTE_PATH)])
+        self.assertEqual(json.loads(calls[0][3]), network)
+        self.assertEqual(json.loads(calls[1][3]), route)
+
+    def test_delete_uses_verified_id_and_only_approved_path(self):
+        Connection.responses.extend([Response(b"", status=204), Response(b"", status=204)])
+        self.api.delete_route("d" * 24)
+        self.api.delete_network("c" * 24)
+        calls = [r for r in Connection.calls if r[0] == "request"]
+        self.assertEqual([x[1:3] for x in calls], [
+            ("DELETE", ROUTE_PATH + "/" + "d" * 24),
+            ("DELETE", NETWORK_PATH + "/" + "c" * 24),
+        ])
+        with self.assertRaises(UniFiAPIError):
+            self.api.delete_network("../admin")
+        with self.assertRaises(UniFiAPIError):
+            self.api._request("PUT", "networks")
+        with self.assertRaises(UniFiAPIError):
+            self.api._request("POST", "admin", {"a": 1})
+        self.assertEqual(len([r for r in Connection.calls if r[0] == "request"]), 2)
+
+    def test_never_leak_unifi_error_body(self):
+        Connection.responses.append(Response(
+            {"meta": {"rc": "error"}, "data": {"privateKey": "SECRET_PRIVATE"}},
+            status=403,
+        ))
+        with self.assertRaises(UniFiAPIError) as caught:
+            self.api.networks()
+        self.assertNotIn("SECRET_PRIVATE", str(caught.exception))
+
+    def test_reject_malformed_list_and_create_response(self):
+        for value in (None, {}, {"meta": {"rc": "error"}, "data": []},
+                      {"meta": {"rc": "ok"}, "data": {}}):
+            with self.subTest(value=value), self.assertRaises(UniFiAPIError):
+                extract_list(value, "network")
+        for value in ({}, [], [{"_id": "oops"}], [{"_id": "a" * 24}, {}]):
+            with self.subTest(value=value), self.assertRaises(UniFiAPIError):
+                extract_created(value, "network")
+
+
+if __name__ == "__main__":
+    unittest.main()
