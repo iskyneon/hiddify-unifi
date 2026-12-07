@@ -20,10 +20,10 @@ echo "Upstream release SHA-256 verified: $VERSION / linux-arm64"
 mkdir -p "$TMP/unpacked" "$TMP/bundle/bin/lib"
 tar -xzf "$TMP/$ARCHIVE" -C "$TMP/unpacked"
 
-CORE_BIN="$(find "$TMP/unpacked" -type f -name HiddifyCli -print -quit)"
-CORE_LIB="$(find "$TMP/unpacked" -type f -name hiddify-core.so -print -quit)"
-if [[ -z "$CORE_BIN" || -z "$CORE_LIB" ]]; then
-    echo "Expected HiddifyCli and lib/hiddify-core.so not found in upstream archive" >&2
+CORE_BIN="$(find "$TMP/unpacked" -type f -name hiddify-core -print -quit)"
+if [[ -z "$CORE_BIN" ]]; then
+    echo "Expected standalone hiddify-core was not found in upstream archive" >&2
+    tar -tzf "$TMP/$ARCHIVE" | sed -n '1,30p'
     exit 1
 fi
 
@@ -31,13 +31,12 @@ if ! readelf -h "$CORE_BIN" | grep -Eq 'Machine:.*AArch64'; then
     echo "Downloaded binary is not ARM64 / AArch64" >&2
     exit 1
 fi
-if ! readelf -h "$CORE_LIB" | grep -Eq 'Machine:.*AArch64'; then
-    echo "Downloaded core library is not ARM64 / AArch64" >&2
-    exit 1
-fi
 
-install -m 0755 "$CORE_BIN" "$TMP/bundle/bin/HiddifyCli"
-cp -a "$(dirname "$CORE_LIB")/." "$TMP/bundle/bin/lib/"
+install -m 0755 "$CORE_BIN" "$TMP/bundle/bin/hiddify-core"
+COMPANION="$(dirname "$CORE_BIN")/libcronet.so"
+if [[ -f "$COMPANION" ]]; then
+    install -m 0644 "$COMPANION" "$TMP/bundle/bin/libcronet.so"
+fi
 cat > "$TMP/bundle/NOT-INSTALLABLE.txt" <<'NOTICE'
 Experimental Hiddify UniFi test artifact.
 Upstream version v6.0.0 verified against release SHA-256.

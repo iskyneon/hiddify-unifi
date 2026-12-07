@@ -48,7 +48,7 @@ On a development machine with Python 3.10+:
 For subscription validation, provide the official Hiddify Core CLI binary
 and a file containing an HTTPS subscription URL:
 
-    hiddify-unifi --home /tmp/hiddify-dev --core /path/to/HiddifyCli subscription add myvpn --url-file /path/to/subscription-url.txt
+    hiddify-unifi --home /tmp/hiddify-dev --core /path/to/hiddify-core subscription add myvpn --url-file /path/to/subscription-url.txt
     hiddify-unifi --home /tmp/hiddify-dev subscription list
     hiddify-unifi --home /tmp/hiddify-dev subscription show myvpn
 

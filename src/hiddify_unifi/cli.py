@@ -42,7 +42,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="hiddify-unifi",
                                      description="Experimental UniFi subscription control plane (no VPN installation)")
     parser.add_argument("--home", default=os.environ.get("HIDDIFY_UNIFI_HOME", "/data/hiddify-native"))
-    parser.add_argument("--core", default=os.environ.get("HIDDIFY_UNIFI_CORE", "/data/hiddify-native/bin/HiddifyCli"))
+    parser.add_argument("--core", default=os.environ.get("HIDDIFY_UNIFI_CORE", "/data/hiddify-native/bin/hiddify-core"))
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("doctor", help="Read-only gateway checks")
     subscription = sub.add_parser("subscription", help="Manage local subscription data")

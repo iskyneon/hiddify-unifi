@@ -13,7 +13,7 @@ On a development machine with Python >= 3.10:
 
 Use the Hiddify Core CLI binary (v6.0.0 currently) for actual parsing:
 
-    hiddify-unifi --home /tmp/hiddify-dev --core /path/to/HiddifyCli subscription add demo --url-file /path/to/secret-url.txt
+    hiddify-unifi --home /tmp/hiddify-dev --core /path/to/hiddify-core subscription add demo --url-file /path/to/secret-url.txt
     hiddify-unifi --home /tmp/hiddify-dev subscription list
     hiddify-unifi --home /tmp/hiddify-dev subscription show demo
     hiddify-unifi --home /tmp/hiddify-dev --core /path/to/HiddifyCli subscription refresh demo
@@ -55,9 +55,9 @@ fa16d615468e15fff7b2e1da12b6c1d29864a0149e9ffd30a36bd08fdcc35cb5.
 The script refuses a checksum mismatch or unexpected architecture. Bundles
 are CI test artifacts, not installation packages.
 
-Upstream Hiddify Core dynamically links lib/hiddify-core.so. The bundle
-preserves the sibling bin/lib directory. Runtime glibc requirements and
-other dynamic library dependencies still need hardware verification.
+The official linux-arm64 release contains a standalone hiddify-core executable.
+Its companion libcronet.so, when present, is preserved beside the executable.
+Runtime library requirements still need target hardware verification.
 
 ## Next engineering milestones
 
