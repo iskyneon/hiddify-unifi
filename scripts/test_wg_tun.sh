@@ -106,4 +106,29 @@ fi
 echo "WG-to-TUN packet forwarding confirmed: $BEFORE -> $AFTER packets"
 sudo ip -n hidunifi -4 route show table 2401 | grep 'blackhole default'
 sudo ip -n hidunifi -6 route show table 2401 | grep 'unreachable default'
-echo "WG -> isolated Hiddify Core TUN verified; remote proxy connectivity NOT tested"
+
+# Simulate a core crash. The kernel removes the low-metric TUN route when
+# that interface disappears. Fail-closed fallback must remain in this table.
+sudo kill -9 "$CORE_PID"
+wait "$CORE_PID" 2>/dev/null || true
+STOPPED=0
+for i in $(seq 1 32); do
+  if ! sudo ip -n hidunifi link show dev hidt1 >/dev/null 2>&1; then
+    STOPPED=1
+    break
+  fi
+  sleep 0.25
+done
+if [[ "$STOPPED" != 1 ]]; then
+  echo "Hiddify TUN remained after forced termination" >&2
+  exit 1
+fi
+sudo ip -n hidunifi -4 route show table 2401 | grep 'blackhole default'
+if sudo ip -n hidunifi -4 route get 203.0.113.99 \
+  from 10.254.244.6 iif hidb1; then
+  echo "FAIL: WG ingress was not blocked after Hiddify Core crash" >&2
+  exit 1
+fi
+sudo ip -n hidunifi -6 route show table 2401 | grep 'unreachable default'
+echo "WG-to-TUN forwarding confirmed; forced Core crash correctly failed closed"
+echo "Remote proxy connectivity and DNS are not tested"
