@@ -1,8 +1,8 @@
 """Hiddify UniFi control plane.
 
-The native disabled-only pilot is opt-in. The production installer never
-enables WAN routing, UniFi VPN profiles or PBR automatically.
+Saved connections own their native VPN Client and Core lifetime. Policy
+assignment remains in UniFi; installation creates no VPN profile or policy.
 """
 
-__version__ = "0.1.0-alpha.5"
+__version__ = "0.1.0-alpha.6-dev.1"
 

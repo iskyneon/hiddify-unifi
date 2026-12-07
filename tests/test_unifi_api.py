@@ -172,6 +172,40 @@ class HTTPContractTests(unittest.TestCase):
             self.api._request("POST", "admin", {"a": 1})
         self.assertEqual(len([r for r in Connection.calls if r[0] == "request"]), 2)
 
+    def test_managed_profile_create_and_typed_enable_without_policy_writes(self):
+        profile = "a" * 24
+        Connection.responses.extend([
+            Response({"data": [{"_id": profile}]}),
+            Response({"data": [{"_id": profile, "enabled": False}]}),
+        ])
+        payload = {"name": "Saved connection", "enabled": True,
+                   "purpose": "vpn-client", "vpn_type": "wireguard-client",
+                   "wireguard_client_mode": "file",
+                   "wireguard_client_configuration_filename": "hiddify-unifi-1.conf",
+                   "wireguard_client_configuration_file": "PRIVATE_FIXTURE",
+                   "interface_mtu_enabled": True, "interface_mtu": 1280,
+                   "mss_clamp": "auto", "mss_clamp_ipv6": "auto"}
+        self.assertEqual(self.api.create_managed_network(payload)["_id"], profile)
+        self.api.update_managed_network(profile, "Renamed", False)
+        requests = [r for r in Connection.calls if r[0] == "request"]
+        self.assertEqual(requests[0][1:3], ("POST", NETWORK_PATH))
+        self.assertTrue(json.loads(requests[0][3])["enabled"])
+        self.assertEqual(requests[1][1:3], ("PUT", NETWORK_PATH + "/" + profile))
+        self.assertEqual(json.loads(requests[1][3]),
+                         {"_id": profile, "name": "Renamed", "enabled": False})
+        # The old experiment's API remains disabled-only.
+        with self.assertRaises(UniFiAPIError):
+            self.api.create_network(payload)
+        for invalid in ({**payload, "enabled": "true"},
+                        {**payload, "purpose": "wan"},
+                        {**payload, "network_id": "b" * 24},
+                        {**payload, "interface_mtu": 9000}):
+            with self.subTest(payload=invalid), self.assertRaises(UniFiAPIError):
+                self.api.create_managed_network(invalid)
+        with self.assertRaises(UniFiAPIError):
+            self.api.update_managed_network(profile, "Name", 1)
+        self.assertEqual(len([r for r in Connection.calls if r[0] == "request"]), 2)
+
     def test_never_leak_unifi_error_body(self):
         Connection.responses.append(Response(
             {"meta": {"rc": "error"}, "data": {"privateKey": "SECRET_PRIVATE"}},
@@ -180,6 +214,15 @@ class HTTPContractTests(unittest.TestCase):
         with self.assertRaises(UniFiAPIError) as caught:
             self.api.networks()
         self.assertNotIn("SECRET_PRIVATE", str(caught.exception))
+
+    def test_definitive_rejection_is_distinct_from_ambiguous_server_failure(self):
+        for status, definitive in ((400, True), (403, True), (409, True),
+                                   (408, False), (500, False), (502, False)):
+            Connection.responses.append(Response({"privateKey": "SECRET"}, status=status))
+            with self.subTest(status=status), self.assertRaises(UniFiAPIError) as caught:
+                self.api.networks()
+            self.assertEqual(getattr(caught.exception, "request_rejected", False), definitive)
+            self.assertNotIn("SECRET", str(caught.exception))
 
     def test_reject_malformed_list_and_create_response(self):
         for value in (None, {}, {"meta": {"rc": "error"}, "data": []},

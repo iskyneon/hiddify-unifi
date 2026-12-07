@@ -1,0 +1,163 @@
+import base64
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from hiddify_unifi.endpoint import (
+    EndpointError, OWNER, new_identity, prepare, render, validate_identity,
+)
+from hiddify_unifi.subscriptions import SubscriptionStore, endpoints_from_config
+
+
+def key(value):
+    return base64.b64encode(bytes([value]) * 32).decode("ascii")
+
+
+def identity(slot=1):
+    pairs = iter([(key(1), key(2)), (key(3), key(4))])
+    return new_identity(slot, lambda: next(pairs))
+
+
+def source():
+    return {
+        "outbounds": [
+            {"type": "direct", "tag": "bypass"},
+            {"type": "vless", "tag": "private server name", "server": "198.51.100.10",
+             "server_port": 443, "uuid": "11111111-1111-4111-8111-111111111111",
+             "transport": {"type": "ws", "path": "/private-ws-path"}},
+        ],
+        "route": {"final": "bypass", "rules": [{"outbound": "bypass"}]},
+        "endpoints": [{"type": "wireguard", "listen_port": 12345}],
+        "inbounds": [{"type": "mixed", "listen": "0.0.0.0", "listen_port": 9090}],
+        "dns": {"servers": [{"type": "local"}]},
+        "experimental": {"clash_api": {"external_controller": "0.0.0.0:9091"}},
+    }
+
+
+def selected_id(parsed):
+    return endpoints_from_config(parsed)[0]["id"]
+
+
+class EndpointTests(unittest.TestCase):
+    def test_only_selected_proxy_and_owned_listeners_survive(self):
+        parsed = source()
+        before = copy.deepcopy(parsed)
+        result = render(parsed, selected_id(parsed), 1, identity())
+        actual = json.loads(result["config"])
+        self.assertEqual(parsed, before)
+        self.assertEqual(len(actual["outbounds"]), 1)
+        self.assertEqual(actual["outbounds"][0]["type"], "vless")
+        self.assertEqual(actual["route"]["final"], actual["outbounds"][0]["tag"])
+        self.assertNotIn("dns", actual)
+        self.assertNotIn("experimental", actual)
+        self.assertEqual(actual["inbounds"], [{"type": "mixed", "tag": "local-health",
+                          "listen": "127.0.0.1", "listen_port": 53101}])
+        endpoint = actual["endpoints"][0]
+        self.assertFalse(endpoint["system"])
+        self.assertEqual(endpoint["bind_interface"], "lo")
+        self.assertEqual(endpoint["listen_port"], 53001)
+        self.assertEqual(endpoint["mtu"], 1280)
+        self.assertEqual(endpoint["peers"], [{"public_key": key(2), "allowed_ips": ["0.0.0.0/0"]}])
+        self.assertEqual(endpoint["private_key"], key(3))
+        self.assertNotIn(key(1), result["config"].decode())
+        self.assertNotIn("inet4_bind_address", endpoint)
+        self.assertEqual(actual["route"]["rules"], [
+            {"ip_version": 6, "action": "reject"},
+            {"ip_cidr": ["10.254.244.5/32", "127.0.0.0/8"], "action": "reject"},
+        ])
+
+    def test_slots_keep_distinct_native_identity_and_ports(self):
+        parsed = source()
+        for slot in range(1, 5):
+            with self.subTest(slot=slot):
+                result = render(parsed, selected_id(parsed), slot, identity(slot))
+                self.assertEqual(result["health_port"], 53100 + slot)
+                self.assertIn(f"Endpoint = 127.0.0.1:{53000 + slot}", result["native_config"])
+                self.assertIn(f"Address = 10.254.244.{slot * 4 + 2}/32", result["native_config"])
+                self.assertIn("AllowedIPs = 0.0.0.0/0", result["native_config"])
+                self.assertIn("MTU = 1280", result["native_config"])
+                self.assertIn("DNS = 1.1.1.1", result["native_config"])
+                self.assertNotIn(key(3), result["native_config"])
+        for invalid in (True, 0, 5, "1"):
+            with self.assertRaises(EndpointError):
+                new_identity(invalid)
+
+    def test_rejects_foreign_or_malformed_identity_without_key_in_error(self):
+        original = identity()
+        invalid = [None, {}, {**original, "owner": "foreign"},
+                   {**original, "schema": True}, {**original, "slot": 2},
+                   {**original, "extra": "unowned"},
+                   {**original, "client_private_key": "private-invalid-key"},
+                   {**original, "bridge_private_key": key(0)},
+                   {**original, "client_public_key": original["bridge_public_key"]}]
+        for value in invalid:
+            with self.subTest(value_type=type(value).__name__):
+                with self.assertRaises(EndpointError) as error:
+                    validate_identity(value, 1)
+                self.assertNotIn("private-invalid-key", str(error.exception))
+                self.assertNotIn(key(3), str(error.exception))
+        validated = validate_identity(original, 1)
+        validated["owner"] = "changed"
+        self.assertEqual(original["owner"], OWNER)
+
+    def test_remote_server_change_preserves_native_profile_and_keys(self):
+        parsed = source()
+        owned = identity()
+        first = render(parsed, selected_id(parsed), 1, owned)
+        parsed["outbounds"][1]["tag"] = "replacement server"
+        parsed["outbounds"][1]["server"] = "198.51.100.20"
+        parsed["outbounds"][1]["transport"] = {"type": "xhttp", "path": "/replacement"}
+        second = render(parsed, selected_id(parsed), 1, owned)
+        self.assertEqual(first["identity"], second["identity"])
+        self.assertEqual(first["native_config"], second["native_config"])
+        self.assertNotEqual(first["config"], second["config"])
+        self.assertEqual(second["metadata"]["transport"], "xhttp")
+        self.assertNotIn("private-ws-path", str(first["metadata"]))
+        self.assertNotIn("198.51.100", str(first["metadata"]))
+        for value in owned.values():
+            if isinstance(value, str) and value != OWNER:
+                self.assertNotIn(value, str(first["metadata"]))
+
+    def test_unsafe_chained_or_unregistered_server_is_rejected(self):
+        for modification in ({"detour": "bypass"}, {"bind_interface": "eth0"},
+                             {"tls": {"nested": {"detour": "bypass"}}}):
+            parsed = source()
+            parsed["outbounds"][1].update(modification)
+            with self.assertRaises(EndpointError):
+                render(parsed, selected_id(parsed), 1, identity())
+        with self.assertRaises(EndpointError):
+            render(source(), "0" * 16, 1, identity())
+        with self.assertRaises(EndpointError):
+            render({"outbounds": [{"type": "direct", "tag": "direct"}]}, "0" * 16, 1, identity())
+
+    def test_saved_subscription_prepare_reads_source_and_reuses_owned_identity(self):
+        parsed = source()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = SubscriptionStore(root, fetcher=lambda _: b"private subscription content",
+                                      parser=lambda _: endpoints_from_config(parsed))
+            store.add("saved", "https://example.org/private-subscription-token")
+            calls = []
+
+            def parser(content, binary):
+                calls.append((content, binary))
+                return parsed
+
+            def must_not_regenerate():
+                self.fail("Changing a remote server must not regenerate owned native keys")
+
+            result = prepare(root, 1, "saved", selected_id(parsed), identity(),
+                             parser=parser, key_generator=must_not_regenerate)
+            self.assertEqual(calls, [(b"private subscription content", str(root / "bin/hiddify-core"))])
+            self.assertEqual(result["metadata"]["alias"], "saved")
+            self.assertFalse((root / "managed").exists())
+            self.assertNotIn("private-subscription-token", str(result))
+            with self.assertRaises(EndpointError):
+                prepare(root, 1, "saved", "0" * 16, identity(), parser=parser)
+            self.assertEqual(len(calls), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

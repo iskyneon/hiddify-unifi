@@ -58,7 +58,7 @@ class StandaloneLifecycleTests(unittest.TestCase):
         self.assertEqual(first["compositor"], "hiddify")
         self.assertTrue(first["embedded_current"] and first["served_current"])
         self.assertIn(b"/settings/vpn/hiddify", self.settings.read_bytes())
-        self.assertIn(b"UniFi Integration", self.settings.read_bytes())
+        self.assertIn(b"Add connection", self.settings.read_bytes())
         self.assertIn(b"React=i(902503)", self.settings.read_bytes())
         self.assertIn(b"Button=i(896348)", self.settings.read_bytes())
         self.assertIn(b"Input=i(215216)", self.settings.read_bytes())

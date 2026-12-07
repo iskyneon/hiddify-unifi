@@ -1,0 +1,39 @@
+[Unit]
+Description=Hiddify UniFi managed VPN connection %i
+Documentation=https://github.com/iskyneon/hiddify-unifi
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=root
+Group=root
+UMask=0077
+WorkingDirectory=/data/hiddify-native/managed/%i
+ExecStart=/data/hiddify-native/bin/hiddify-core srun -c /data/hiddify-native/managed/%i/core.json
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+# Core logs can include a private upstream address. Keep them out of the
+# globally collected journal; the manager publishes sanitized health instead.
+StandardOutput=null
+StandardError=null
+NoNewPrivileges=true
+# Userspace WireGuard needs SO_BINDTODEVICE on lo; it needs no host TUN,
+# route, firewall, or network-namespace administration capability.
+CapabilityBoundingSet=CAP_NET_RAW
+AmbientCapabilities=CAP_NET_RAW
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+Environment=HOME=/data/hiddify-native/managed/%i
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ReadWritePaths=/data/hiddify-native/managed/%i
+MemoryMax=768M
+

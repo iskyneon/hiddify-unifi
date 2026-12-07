@@ -2,7 +2,7 @@ name: Test Client Installer Integration (ARM64 simulated UniFi)
 
 on:
   push:
-    branches: [main, native-gateway-pilot]
+    branches: [main, native-gateway-pilot, managed-native-connections]
     paths:
       - install.sh
       - deploy/test-client.sh
@@ -21,6 +21,8 @@ on:
       - deploy/hiddify-unifi-tun@.service
       - deploy/hiddify-unifi-client.service
       - deploy/hiddify-unifi-panel.service
+      - deploy/hiddify-unifi-connection@.service
+      - deploy/hiddify-unifi-connections.service
       - .github/workflows/test-install-integration.yml
   workflow_dispatch:
 
@@ -34,6 +36,10 @@ jobs:
     timeout-minutes: 14
     steps:
       - uses: actions/checkout@v5
+      - name: Install gateway runtime dependencies on disposable runner
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wireguard-tools
       - name: Create stock Network 11.1.61 UI fixture without Amnezia
         run: |
           set -Eeuo pipefail
@@ -47,7 +53,15 @@ jobs:
           case "$1" in
             is-enabled) exit 1 ;;
             is-active)
-              if [ "$3" = "hiddify-unifi-client.service" ] || [ "$3" = "hiddify-unifi-tun@1.service" ]; then exit 3; fi
+              if [ "$3" = "hiddify-unifi-client.service" ]; then
+                test -f "${0%/*}/legacy-client-active"; exit "$?"
+              fi
+              if [ "$3" = "hiddify-unifi-tun@1.service" ]; then exit 3; fi
+              exit 0 ;;
+            stop)
+              if [ "$2" = "hiddify-unifi-client.service" ]; then
+                rm -f "${0%/*}/legacy-client-active"
+              fi
               exit 0 ;;
             *) exit 0 ;;
           esac
@@ -73,13 +87,15 @@ jobs:
           sudo test -f /usr/share/hiddify-unifi-panel/index.html
           sudo test -f /etc/systemd/system/hiddify-unifi-client.service
           sudo test -f /etc/systemd/system/hiddify-unifi-panel.service
+          sudo test -f /etc/systemd/system/hiddify-unifi-connection@.service
+          sudo test -f /etc/systemd/system/hiddify-unifi-connections.service
           sudo grep -q '^# HIDDIFY-NATIVE-BEGIN' \
             /data/unifi-core/config/http/shared-runnable-network.conf
           sudo python3 scripts/create_unifi_ui_fixture.py installed --root / \
             --snapshot "$RUNNER_TEMP/unifi-ui-originals"
           sudo /data/hiddify-native/bin/hiddify-core version >/dev/null
           echo "PASS: Core and served native Hiddify interface installed without Amnezia"
-      - name: Upgrade an older embedded native UI and an owned stopped legacy Core
+      - name: Upgrade an older native UI and stop its running diagnostic proxy automatically
         run: |
           set -Eeuo pipefail
           sudo env PATH="$MOCK_PATH" python3 scripts/create_unifi_ui_fixture.py legacy-ui --root / \
@@ -99,7 +115,9 @@ jobs:
           old.pop("source_sha", None)
           marker.write_text(json.dumps(old) + "\n")
           PY
+          touch "$RUNNER_TEMP/fake-bin/legacy-client-active"
           sudo env PATH="$MOCK_PATH" bash deploy/upgrade-product.sh
+          test ! -f "$RUNNER_TEMP/fake-bin/legacy-client-active"
           sudo /data/hiddify-native/bin/hiddify-core version >/dev/null
           sudo python3 - <<'PY'
           from pathlib import Path
@@ -107,7 +125,7 @@ jobs:
           root = Path("/data/hiddify-native/bin")
           info = json.loads((root / ".hiddify-unifi-core.json").read_text())
           assert info["distribution"] == "iskyneon/hiddify-unifi"
-          assert info["release"] == "v0.1.0-alpha.5"
+          assert info["release"] == "v0.1.0-alpha.6-dev.1"
           assert info["sha256"] == hashlib.sha256((root / "hiddify-core").read_bytes()).hexdigest()
           PY
           sudo test -f /usr/share/hiddify-unifi-panel/index.html
@@ -121,6 +139,8 @@ jobs:
           test ! -f /etc/systemd/system/hiddify-unifi-client.service
           test ! -f /etc/systemd/system/hiddify-unifi-panel.service
           test ! -f /etc/systemd/system/hiddify-unifi-tun@.service
+          test ! -f /etc/systemd/system/hiddify-unifi-connection@.service
+          test ! -f /etc/systemd/system/hiddify-unifi-connections.service
           test ! -f /data/hiddify-native/bin/hiddify-core
           sudo python3 scripts/create_unifi_ui_fixture.py restored --root / \
             --snapshot "$RUNNER_TEMP/unifi-ui-originals"
