@@ -23,9 +23,9 @@ from .subscriptions import atomic_write
 
 OWNER = "hiddify-unifi-diagnostics"
 ACTIVE = {"queued", "running", "cancelling"}
-ROW_KEYS = {"id", "endpoint_id", "name", "protocol", "compatible", "reason", "state", "healthy",
+ROW_KEYS = {"id", "endpoint_id", "name", "protocol", "transport", "security", "compatible", "reason", "state", "healthy",
             "success_count", "sample_count", "requested_samples", "latency_ms", "public_ip", "checked_at", "error_code"}
-PUBLIC_KEYS = {"job_id", "alias", "candidate_ids", "state", "created_at", "started_at", "finished_at", "updated_at", "error_code"}
+PUBLIC_KEYS = {"job_id", "alias", "candidate_ids", "subscription_revision", "state", "created_at", "started_at", "finished_at", "updated_at", "error_code"}
 
 
 class DiagnosticError(ValueError):
@@ -154,6 +154,7 @@ class DiagnosticJobs:
                  "checked_at": None, "error_code": None} for entry in selection["candidates"]]
         job = {"schema": 1, "owner": OWNER, "job_id": uuid.uuid4().hex, "alias": alias,
                "candidate_ids": [] if candidate_ids is None else list(candidate_ids),
+               "subscription_revision": selection.get("subscription_revision"),
                "subscription_sha256": selection["subscription_sha256"], "state": "queued",
                "created_at": now, "updated_at": now, "started_at": None, "finished_at": None,
                "results": rows, "error_code": None}

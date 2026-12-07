@@ -155,6 +155,31 @@ class CandidateTests(unittest.TestCase):
         with self.assertRaises(CandidateError):
             scanner.scan("main", [self.entries[0]["id"]] * 2)
 
+    def test_candidate_metadata_preserves_only_actual_enum_transport_and_security(self):
+        fresh = candidate_metadata({**self.entries[0], "transport": "xhttp", "security": "reality"})
+        self.assertEqual((fresh["transport"], fresh["security"]), ("xhttp", "reality"))
+        old = candidate_metadata({"id": "b" * 16, "name": "ws tls in name", "protocol": "vless"})
+        self.assertEqual((old["transport"], old["security"]), ("unknown", "unknown"))
+        untrusted = candidate_metadata({**self.entries[0], "transport": {"type": "private-secret"},
+                                        "security": "private-key"})
+        self.assertEqual((untrusted["transport"], untrusted["security"]), ("unknown", "unknown"))
+        self.assertNotIn("private-secret", json.dumps(untrusted))
+        self.assertNotIn("private-key", json.dumps(untrusted))
+
+    def test_scan_results_preserve_saved_transport_and_tls_metadata(self):
+        index_path = self.store.root / "index.json"
+        index = json.loads(index_path.read_bytes())
+        for row in index["items"]["main"]["endpoints"]:
+            row.pop("transport", None)
+            row.pop("security", None)
+        index_path.write_text(json.dumps(index))
+        before = index_path.read_bytes()
+        result = self.scanner(lambda *_: success(10)).scan("main")
+        self.assertTrue(result["results"])
+        self.assertTrue(all(row["transport"] == "ws" and row["security"] == "none"
+                            for row in result["results"]))
+        self.assertEqual(index_path.read_bytes(), before)
+
     def test_multiprotocol_scan_checks_each_supported_candidate_using_its_own_proxy(self):
         parsed = json.loads((Path(__file__).parent / "fixtures/multiprotocol_subscription.json").read_bytes())
         payload = json.dumps(parsed).encode()

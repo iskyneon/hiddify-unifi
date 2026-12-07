@@ -289,6 +289,16 @@ const HiddifyPolicies=(()=>{
   const actionId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,"0")).join("");
   const compatibleEndpoint=endpoint=>endpoint?.compatible!==false;
   const displaySubscription=item=>item.name||item.alias;
+  function endpointProtocol(endpoint){
+   const names={vless:"VLESS",vmess:"VMess",trojan:"Trojan",shadowsocks:"Shadowsocks",shadowsocksr:"ShadowsocksR",hysteria:"Hysteria",hysteria2:"Hysteria 2",tuic:"TUIC",socks:"SOCKS",http:"HTTP",ssh:"SSH",anytls:"AnyTLS",snell:"Snell",mieru:"Mieru",wireguard:"WireGuard",naive:"Naive",shadowtls:"ShadowTLS",ws:"WS",xhttp:"XHTTP",grpc:"gRPC",httpupgrade:"HTTPUpgrade",quic:"QUIC",tcp:"TCP",udp:"UDP",tls:"TLS",reality:"REALITY"};
+   const optional=(value,omitted)=>typeof value==="string"&&!omitted.includes(value.toLowerCase())?value:"";
+   return [endpoint?.protocol,optional(endpoint?.transport,["unknown","default"]),optional(endpoint?.security,["unknown","none"])].filter(value=>typeof value==="string"&&value).map(value=>names[value.toLowerCase()]||value).join(" · ")||"Unknown";
+  }
+  function diagnosticRecheck(job,subscriptions){
+   if(!job)return "";
+   if(!job.subscription_revision)return "These saved results need rechecking — run Test servers again.";
+   return subscriptions.find(item=>item.alias===job.alias)?.revision===job.subscription_revision?"":"Subscription changed — run Test servers again.";
+  }
   const timeText=stamp=>Number.isFinite(stamp)?new Date(stamp*1000).toLocaleString():"—";
   function timelineSegments(start,end,segments){
    if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return [];
@@ -347,6 +357,7 @@ const HiddifyPolicies=(()=>{
   let connectionJob=null,connectionPending={},jobEpoch=0,editorSeq=0;
   let extra={history:null,hours:24,historyError:"",events:[],eventsError:"",eventsLoaded:false,settings:null,settingsDraft:null,settingsError:"",settingsLoading:false,diagnosticAlias:"",diagnosticEndpoints:[],diagnosticAll:true,diagnosticCandidates:[],diagnosticJob:null,diagnosticSeenId:"",diagnosticRestored:false,diagnosticError:"",diagnosticLoading:false,subscriptionEdit:null,subscriptionDelete:null};
   const extraReads=new Map();
+  const diagnosticInventory={key:"",pending:"",generation:0};
   const policySelectSignatures=new Map();
   const controllers=new Set();
   const rows=()=>Array.isArray(snapshot?.connections)?snapshot.connections:[];
@@ -446,18 +457,29 @@ const HiddifyPolicies=(()=>{
     },"diagnosticError");
   }
   async function loadDiagnosticEndpoints(value){
-    changeExtra({diagnosticEndpoints:[],diagnosticLoading:!!value});if(!value)return;
-    await extraRequest("diagnostic-endpoints","endpoints",{alias:value},result=>{if(extra.diagnosticAlias===value)changeExtra({diagnosticEndpoints:(result.endpoints||[]).filter(endpoint=>typeof endpoint.id==="string"&&typeof endpoint.name==="string")})},"diagnosticError",true);
-    if(active&&extra.diagnosticAlias===value)changeExtra({diagnosticLoading:false});
+    if(!active||busy||!fresh||!compatible())return;
+    const inventory=diagnosticInventory,key=diagnosticKey(value);
+    if(key&&(inventory.key===key||inventory.pending===key))return;
+    const generation=++inventory.generation;inventory.key="";inventory.pending=key;cancelExtra("diagnostic-endpoints");
+    changeExtra({diagnosticEndpoints:[],diagnosticLoading:!!key});if(!key)return;
+    await extraRequest("diagnostic-endpoints","endpoints",{alias:value},result=>{
+      if(extra.diagnosticAlias!==value||inventory.generation!==generation||diagnosticKey(value)!==key)return;
+      const endpoints=(result.endpoints||[]).filter(endpoint=>typeof endpoint.id==="string"&&typeof endpoint.name==="string"),allowed=new Set(endpoints.filter(compatibleEndpoint).map(endpoint=>endpoint.id));
+      inventory.key=key;changeExtra({diagnosticEndpoints:endpoints,diagnosticCandidates:extra.diagnosticAll?[]:extra.diagnosticCandidates.filter(id=>allowed.has(id))});
+    },"diagnosticError",true);
+    if(inventory.generation===generation){inventory.pending="";changeExtra({diagnosticLoading:false})}
   }
+  function diagnosticKey(value){const subscription=subscriptions().find(item=>item.alias===value);return value&&subscription?JSON.stringify([value,subscription.revision||""]):""}
+  function syncDiagnosticEndpoints(){if(extra.diagnosticAlias)loadDiagnosticEndpoints(extra.diagnosticAlias)}
   function chooseDiagnostic(value){
     if(JOB_ACTIVE.includes(extra.diagnosticJob?.state))return;
-    cancelExtra("diagnostic-status");
-    changeExtra({diagnosticAlias:value,diagnosticAll:true,diagnosticCandidates:[],diagnosticJob:null,diagnosticRestored:true,diagnosticError:""});loadDiagnosticEndpoints(value);
+    cancelExtra("diagnostic-status");cancelExtra("diagnostic-endpoints");
+    Object.assign(diagnosticInventory,{key:"",pending:"",generation:diagnosticInventory.generation+1});
+    changeExtra({diagnosticAlias:value,diagnosticEndpoints:[],diagnosticLoading:false,diagnosticAll:true,diagnosticCandidates:[],diagnosticJob:null,diagnosticRestored:true,diagnosticError:""});loadDiagnosticEndpoints(value);
   }
   async function startDiagnostic(){
     const count=extra.diagnosticAll?extra.diagnosticEndpoints.filter(compatibleEndpoint).length:extra.diagnosticCandidates.length;
-    if(!extra.diagnosticAlias||JOB_ACTIVE.includes(extra.diagnosticJob?.state)||count<1||count>100)return;cancelExtra("diagnostic-status");
+    if(!extra.diagnosticAlias||extra.diagnosticLoading||diagnosticInventory.key!==diagnosticKey(extra.diagnosticAlias)||JOB_ACTIVE.includes(extra.diagnosticJob?.state)||count<1||count>100)return;cancelExtra("diagnostic-status");
     const payload={alias:extra.diagnosticAlias,candidate_ids:extra.diagnosticAll?[]:extra.diagnosticCandidates};
     await operation("Starting server checks…",async()=>{const job=await post("diagnostics/start",payload);changeExtra({diagnosticJob:job,diagnosticSeenId:job.job_id,diagnosticRestored:true,diagnosticError:""});feedback("notice","")});
   }
@@ -599,7 +621,7 @@ const HiddifyPolicies=(()=>{
       if(reading!==controller)return;
       const previousSite=snapshot?.site;snapshot=result;fresh=true;feedback("read-error","");if(epoch===jobEpoch)adoptSelection(result.connection_operation);
       if(previousSite!==result.site&&policyContext){disposePolicies();policy=policyEmpty("");if(currentTab==="policies")loadPolicies()}
-      render();pollExtras();
+      render();syncDiagnosticEndpoints();pollExtras();
     }catch(error){if(active&&reading===controller){fresh=false;feedback("read-error","Unable to refresh connection status. Check your UniFi session and refresh.");render()}}
     finally{if(reading===controller){reading=null;controls()}}
   }
@@ -753,7 +775,7 @@ const HiddifyPolicies=(()=>{
     const container=$("connection-pool-options");container.replaceChildren();if(!form)return;
     for(const endpoint of endpoints){
       const label=node("label"),check=node("input");check.type="checkbox";check.setAttribute("aria-label","Use "+endpoint.name);check.checked=compatibleEndpoint(endpoint)&&(form.poolAll||form.candidate_ids.includes(endpoint.id));check.disabled=formBusy||!compatibleEndpoint(endpoint);
-      check.addEventListener("change",()=>{const list=form.poolAll?endpoints.filter(compatibleEndpoint).map(item=>item.id):form.candidate_ids;form.poolAll=false;form.candidate_ids=check.checked?[...new Set([...list,endpoint.id])]:list.filter(id=>id!==endpoint.id);controls()});label.append(check,node("span",endpoint.name),node("small",compatibleEndpoint(endpoint)?endpoint.protocol:"Unsupported"));container.append(label);
+      check.addEventListener("change",()=>{const list=form.poolAll?endpoints.filter(compatibleEndpoint).map(item=>item.id):form.candidate_ids;form.poolAll=false;form.candidate_ids=check.checked?[...new Set([...list,endpoint.id])]:list.filter(id=>id!==endpoint.id);controls()});label.append(check,node("span",endpoint.name),node("small",compatibleEndpoint(endpoint)?endpointProtocol(endpoint):"Unsupported"));container.append(label);
     }
   }
   function controls(){
@@ -822,12 +844,13 @@ const HiddifyPolicies=(()=>{
     const pool=$("diagnostic-pool-options");pool.replaceChildren();
     for(const endpoint of extra.diagnosticEndpoints){
       const label=node("label"),check=node("input");check.type="checkbox";check.setAttribute("aria-label","Test "+endpoint.name);check.checked=compatibleEndpoint(endpoint)&&(extra.diagnosticAll||extra.diagnosticCandidates.includes(endpoint.id));check.disabled=!!busy||jobActive||!compatibleEndpoint(endpoint);
-      check.addEventListener("change",()=>{const list=extra.diagnosticAll?extra.diagnosticEndpoints.filter(compatibleEndpoint).map(item=>item.id):extra.diagnosticCandidates;changeExtra({diagnosticAll:false,diagnosticCandidates:check.checked?[...new Set([...list,endpoint.id])]:list.filter(id=>id!==endpoint.id)})});label.append(check,node("span",endpoint.name),node("small",compatibleEndpoint(endpoint)?endpoint.protocol:endpoint.reason||"Unsupported"));pool.append(label);
+      check.addEventListener("change",()=>{const list=extra.diagnosticAll?extra.diagnosticEndpoints.filter(compatibleEndpoint).map(item=>item.id):extra.diagnosticCandidates;changeExtra({diagnosticAll:false,diagnosticCandidates:check.checked?[...new Set([...list,endpoint.id])]:list.filter(id=>id!==endpoint.id)})});label.append(check,node("span",endpoint.name),node("small",compatibleEndpoint(endpoint)?endpointProtocol(endpoint):endpoint.reason||"Unsupported"));pool.append(label);
     }
     feedback("diagnostic-error",[extra.diagnosticError,job?.error_code?String(job.error_code).replace(/_/g," "):""].filter(Boolean).join(" "));
+    feedback("diagnostic-recheck",diagnosticRecheck(job,subscriptions()));
     const status=job?({queued:"Waiting to test servers…",running:"Testing servers…",cancelling:"Cancelling server checks…",cancelled:"Server checks cancelled.",completed:"HTTPS tests complete. Results ranked by response time.",failed:"Server checks failed."}[job.state]||job.state)+" "+items.filter(item=>!["queued","checking"].includes(item.state)).length+" / "+items.length+" finished.":"Choose a subscription to test its servers.";
     text("diagnostic-status",status);const container=$("diagnostic-results");container.replaceChildren();
-    for(const item of items){const row=node("tr");row.dataset.result=item.endpoint_id||item.id;row.append(node("td",item.name),node("td",item.protocol),node("td",{queued:"Queued",checking:"Checking…",healthy:"Healthy",failed:"Failed",cancelled:"Cancelled",skipped:"Skipped"}[item.state]||"Unavailable"),node("td",item.healthy&&Number.isFinite(item.latency_ms)?item.latency_ms+" ms":"—"),node("td",(item.success_count||0)+" / "+(item.requested_samples||item.sample_count||3)),node("td",item.error_code?String(item.error_code).replace(/_/g," "):"—"));container.append(row)}
+    for(const item of items){const row=node("tr");row.dataset.result=item.endpoint_id||item.id;row.append(node("td",item.name),node("td",endpointProtocol(item)),node("td",{queued:"Queued",checking:"Checking…",healthy:"Healthy",failed:"Failed",cancelled:"Cancelled",skipped:"Skipped"}[item.state]||"Unavailable"),node("td",item.healthy&&Number.isFinite(item.latency_ms)?item.latency_ms+" ms":"—"),node("td",(item.success_count||0)+" / "+(item.requested_samples||item.sample_count||3)),node("td",item.error_code?String(item.error_code).replace(/_/g," "):"—"));container.append(row)}
   }
   function renderSubscriptionEditors(){
     const edit=extra.subscriptionEdit;$("subscription-editor").hidden=!edit;
@@ -858,7 +881,7 @@ const HiddifyPolicies=(()=>{
       const result=await post("endpoints",{alias},controller);
       if(seq!==endpointSeq||!active||!form||$("connection-subscription").value!==alias)return;
       endpoints=(result.endpoints||[]).filter(item=>typeof item.id==="string"&&typeof item.name==="string");
-      select("connection-endpoint",endpoints.map(item=>({value:item.id,label:item.name+" · "+item.protocol+(compatibleEndpoint(item)?"":" · Unsupported"),disabled:!compatibleEndpoint(item)})),"Select a server",wanted,wanted?"Saved server unavailable · choose another":"");
+      select("connection-endpoint",endpoints.map(item=>({value:item.id,label:item.name+" · "+endpointProtocol(item)+(compatibleEndpoint(item)?"":" · Unsupported"),disabled:!compatibleEndpoint(item)})),"Select a server",wanted,wanted?"Saved server unavailable · choose another":"");
     }catch(error){if(active&&seq===endpointSeq&&!controller.signal.aborted)feedback("error",message(error))}
     finally{if(active&&seq===endpointSeq){endpointBusy=false;controls()}}
   }

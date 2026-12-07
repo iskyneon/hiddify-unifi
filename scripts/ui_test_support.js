@@ -60,7 +60,7 @@ function fakeAPI(state=fixture()){
       const call={path,url,site:routesMatch?.[1]||networksMatch?.[1],body:payload,method:options.method,signal:options.signal};calls.push(call);
       assert.equal(options.credentials,"same-origin");assert.equal(options.cache,"no-store");assert.ok(options.signal);
       if(payload)assert.equal(options.headers["X-CSRF-Token"],"ui-test-csrf");
-      const captured=path==="state"?copy(api.state):null;
+      const captured=path==="state"?copy(api.state):path==="endpoints"?copy({endpoints:servers[payload.alias]||[]}):null;
       const held=holds.find(item=>item.path===path&&!item.signal);
       if(held){held.signal=options.signal;await new Promise((resolve,reject)=>{
         const abort=()=>{const error=Error("Aborted");error.name="AbortError";reject(error)};
@@ -88,7 +88,7 @@ function fakeAPI(state=fixture()){
       else if(routesMatch)body={data:copy(api.routes)};
       else if(networksMatch)body={data:copy(api.networks)};
       else if(path==="state")body=captured;
-      else if(path==="endpoints")body={endpoints:servers[payload.alias]||[]};
+      else if(path==="endpoints")body=captured;
       else if(path==="settings/get")body=api.settings;
       else if(path==="settings/update"){
         if(payload.revision!==api.settings.revision){failure="Settings changed. Reload settings before saving.";body={error:failure}}
@@ -101,12 +101,14 @@ function fakeAPI(state=fixture()){
       }
       else if(path==="diagnostics/start"){
         const selected=servers[payload.alias].filter(endpoint=>endpoint.compatible!==false&&(!payload.candidate_ids.length||payload.candidate_ids.includes(endpoint.id)));
-        api.diagnosticJob={job_id:"job-1",alias:payload.alias,candidate_ids:payload.candidate_ids,state:"queued",created_at:1800000000,results:selected.map(endpoint=>({...endpoint,endpoint_id:endpoint.id,state:"queued",healthy:false,success_count:0,sample_count:0,requested_samples:3,latency_ms:null,error_code:""})),ranked:[],error_code:""};body=api.diagnosticJob;
+        api.diagnosticJob={job_id:"job-1",alias:payload.alias,subscription_revision:api.state.subscriptions.find(item=>item.alias===payload.alias)?.revision,candidate_ids:payload.candidate_ids,state:"queued",created_at:1800000000,results:selected.map(endpoint=>({...endpoint,endpoint_id:endpoint.id,state:"queued",healthy:false,success_count:0,sample_count:0,requested_samples:3,latency_ms:null,error_code:""})),ranked:[],error_code:""};body=api.diagnosticJob;
       }else if(path==="diagnostics/cancel"){assert.equal(payload.job_id,api.diagnosticJob.job_id);api.diagnosticJob={...api.diagnosticJob,state:"cancelling",cancel_requested:true};body=api.diagnosticJob}
       else if(path==="subscription/add"){
         servers[payload.alias]=servers.demo;
         api.state.subscriptions.push({alias:payload.alias,name:payload.name,count:2,revision:payload.alias+"-1",used_by:[]});body={alias:payload.alias,count:2};
-      }else if(path==="subscription/refresh")body={alias:payload.alias,count:servers[payload.alias]?.length||0};
+      }else if(path==="subscription/refresh"){
+        const selected=api.state.subscriptions.find(item=>item.alias===payload.alias);Object.assign(selected,{count:servers[payload.alias]?.length||0,revision:selected.revision+"r"});body={alias:payload.alias,count:selected.count,revision:selected.revision};
+      }
       else if(path==="subscription/update"||path==="subscription/delete"){
         const selected=api.state.subscriptions.find(item=>item.alias===payload.alias);
         if(!selected||selected.revision!==payload.revision){failure="Subscription changed. Refresh before retrying.";body={error:failure}}
@@ -150,8 +152,9 @@ function visibleText(value){
   return (value._text||"")+" "+(value.children||[]).map(visibleText).join(" ");
 }
 async function behaviorSuite(name,makeUI){
-  let passed=0;
+  let passed=0;const filter=process.env.UI_TEST_FILTER?new RegExp(process.env.UI_TEST_FILTER):null;
   async function test(label,fn,state){
+    if(filter&&!filter.test(label))return;
     const ui=await makeUI(state||fixture());
     try{await fn(ui);passed++;console.log("PASS "+name+": "+label)}finally{await ui.unmount()}
   }
@@ -569,6 +572,49 @@ async function behaviorSuite(name,makeUI){
     assert.equal(ui.api.calls.filter(call=>call.path==="diagnostics/cancel").length,1);assert.deepEqual(ui.api.calls.find(call=>call.path==="diagnostics/cancel").body,{job_id:"uncertain-start"});
     assert.equal(ui.field("Test subscription").value,"backup");assert.match(ui.text(),/Select the current diagnostic job/);
   });
+  await test("Diagnostics refresh reloads the pool revision and preserves an explicit selection without scanning",async ui=>{
+    await ui.click("Diagnostics");await ui.change("Test subscription","demo");await ui.check("Test West WS",false);
+    const reads=ui.api.calls.filter(call=>call.path==="endpoints").length;
+    ui.api.servers.demo=[ui.api.servers.demo[1],{id:"anytls",name:"New AnyTLS",protocol:"anytls",security:"tls",compatible:true}];
+    await ui.click("Subscriptions");await ui.click("Refresh servers",{subscription:"demo"});await ui.click("Diagnostics");
+    assert.equal(ui.api.calls.filter(call=>call.path==="endpoints").length,reads+1);
+    assert.equal(ui.field("Test East XHTTP").checked,true);assert.equal(ui.field("Test New AnyTLS").checked,false);assert.doesNotMatch(ui.text(),/West WS/);
+    await ui.poll();assert.equal(ui.api.calls.filter(call=>call.path==="endpoints").length,reads+1,"unchanged revision does not refetch the pool");
+    assert.equal(ui.api.calls.filter(call=>call.path==="diagnostics/start").length,0);
+  });
+  await test("Diagnostics refresh rejects a delayed endpoint response from the previous revision",async ui=>{
+    await ui.click("Diagnostics");const old=ui.api.holdNext("endpoints");await ui.change("Test subscription","demo");assert.equal(ui.button("Test servers").disabled,true);
+    ui.api.state.subscriptions[0].revision="demo-2";ui.api.servers.demo=[{id:"ssh",name:"New SSH",protocol:"ssh",compatible:true}];
+    await ui.poll();assert.equal(old.signal.aborted,true);assert.equal(ui.field("Test New SSH").checked,true);assert.equal(ui.button("Test servers").disabled,false);
+    old.release();await ui.settle();assert.doesNotMatch(ui.text(),/West WS|East XHTTP/);assert.equal(ui.field("Test New SSH").checked,true);
+    assert.equal(ui.api.calls.filter(call=>call.path==="diagnostics/start").length,0);
+  });
+  await test("Diagnostics revision keeps old results visibly stale until an explicit new test",async ui=>{
+    ui.api.diagnosticJob={job_id:"saved-job",alias:"demo",subscription_revision:"demo-1",candidate_ids:[],state:"completed",results:[{id:"ws",endpoint_id:"ws",name:"Old WS result",protocol:"vless",transport:"ws",security:"tls",state:"healthy",healthy:true,latency_ms:42,sample_count:3,success_count:3,requested_samples:3}],error_code:""};
+    await ui.click("Diagnostics");const oldResults=ui.resultRows();assert.doesNotMatch(ui.text(),/Subscription changed — run Test servers again/);
+    ui.api.servers.demo=[{id:"anytls",name:"New AnyTLS",protocol:"anytls",security:"tls",compatible:true}];
+    await ui.click("Subscriptions");await ui.click("Refresh servers",{subscription:"demo"});await ui.click("Diagnostics");await ui.poll();
+    assert.match(ui.text(),/Subscription changed — run Test servers again/);assert.deepEqual(ui.resultRows(),oldResults);
+    assert.equal(ui.api.diagnosticJob.subscription_revision,"demo-1");assert.equal(ui.api.calls.filter(call=>call.path==="diagnostics/start").length,0);
+    await ui.click("Test servers");assert.equal(ui.api.diagnosticJob.subscription_revision,"demo-1r");assert.deepEqual(ui.resultRows().map(row=>row.id),["anytls"]);
+    assert.doesNotMatch(ui.text(),/Subscription changed — run Test servers again|saved results need rechecking/);
+  });
+  await test("Diagnostics revision marks legacy results for rechecking without cancelling an active job",async ui=>{
+    ui.api.diagnosticJob={job_id:"legacy-job",alias:"demo",subscription_revision:null,candidate_ids:[],state:"running",results:[{id:"ws",endpoint_id:"ws",name:"West WS",protocol:"vless",state:"checking",sample_count:0,success_count:0,requested_samples:3}],error_code:""};
+    await ui.click("Diagnostics");assert.match(ui.text(),/saved results need rechecking — run Test servers again/);assert.equal(ui.button("Cancel test").disabled,false);
+    ui.api.state.subscriptions[0].revision="demo-2";await ui.poll();assert.match(ui.text(),/saved results need rechecking/);
+    assert.equal(ui.api.diagnosticJob.job_id,"legacy-job");assert.equal(ui.api.diagnosticJob.state,"running");assert.equal(ui.button("Test servers").disabled,true);
+    assert.equal(ui.api.calls.filter(call=>["diagnostics/start","diagnostics/cancel"].includes(call.path)).length,0);
+  });
+  await test("Diagnostics metadata distinguishes protocol, transport and security in pools and results",async ui=>{
+    ui.api.servers.demo=[{id:"ws",name:"WebSocket server",protocol:"vless",transport:"ws",security:"tls",compatible:true},{id:"xhttp",name:"XHTTP server",protocol:"vless",transport:"xhttp",security:"tls",compatible:true},{id:"ssh",name:"SSH server",protocol:"ssh",compatible:true},{id:"custom",name:"Custom server",protocol:"futureproxy",compatible:true},{id:"legacy",name:"Legacy server",protocol:"vless",transport:"unknown",security:"unknown",compatible:true},{id:"http",name:"HTTP server",protocol:"http",transport:"default",security:"tls",compatible:true},{id:"socks",name:"SOCKS server",protocol:"socks",transport:"default",security:"none",compatible:true},{id:"mieru",name:"Mieru server",protocol:"mieru",transport:"udp",security:"none",compatible:true}];
+    await ui.click("Diagnostics");await ui.change("Test subscription","demo");assert.match(ui.text(),/VLESS · WS · TLS/);assert.match(ui.text(),/VLESS · XHTTP · TLS/);
+    await ui.click("Test servers");const rows=ui.resultRows();assert.match(rows.find(row=>row.id==="ws").text,/VLESS · WS · TLS/);assert.match(rows.find(row=>row.id==="xhttp").text,/VLESS · XHTTP · TLS/);
+    assert.match(rows.find(row=>row.id==="ssh").text,/SSH server SSH Queued/);assert.match(rows.find(row=>row.id==="custom").text,/futureproxy/);assert.doesNotMatch(rows.map(row=>row.text).join(" "),/undefined|null|·\s*·/);
+    assert.match(rows.find(row=>row.id==="legacy").text,/Legacy server VLESS Queued/);assert.match(rows.find(row=>row.id==="http").text,/HTTP server HTTP · TLS Queued/);assert.match(rows.find(row=>row.id==="socks").text,/SOCKS server SOCKS Queued/);assert.match(rows.find(row=>row.id==="mieru").text,/Mieru server Mieru · UDP Queued/);
+    assert.doesNotMatch(rows.map(row=>row.text).join(" "),/unknown|default|none/);
+  });
+  assert.ok(passed>0,"At least one UI behavior check must run");
   console.log(name+" connection, policy and beta behavior: "+passed+" checks passed.");
 }
 module.exports={assert,copy,settle,fixture,connection,operationJob,policyRoute,memoryStorage,timers,fakeAPI,visibleText,behaviorSuite};

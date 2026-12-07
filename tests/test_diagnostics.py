@@ -9,7 +9,7 @@ import unittest
 
 from hiddify_unifi.diagnostics import DiagnosticJobs, DiagnosticError
 
-ENTRY = {"id": "a" * 16, "endpoint_id": "a" * 16, "name": "West", "protocol": "vless", "compatible": True, "reason": ""}
+ENTRY = {"id": "a" * 16, "endpoint_id": "a" * 16, "name": "West", "protocol": "vless", "transport": "ws", "security": "tls", "compatible": True, "reason": ""}
 
 
 class Scanner:
@@ -18,9 +18,11 @@ class Scanner:
         self.release = threading.Event()
         self.calls = 0
         self.digest = "b" * 64
+        self.revision = "d" * 32
 
     def candidates(self, alias, candidate_ids=None):
-        return {"alias": alias, "subscription_sha256": self.digest, "candidates": [copy.deepcopy(ENTRY)]}
+        return {"alias": alias, "subscription_sha256": self.digest, "subscription_revision": self.revision,
+                "candidates": [copy.deepcopy(ENTRY)]}
 
     def scan(self, alias, candidate_ids=None, **options):
         self.calls += 1
@@ -65,9 +67,28 @@ class DiagnosticJobTests(unittest.TestCase):
         result = competing.status(job["job_id"])
         self.assertEqual(result["state"], "completed")
         self.assertEqual(result["results"][0]["latency_ms"], 42)
+        self.assertEqual(result["results"][0]["transport"], "ws")
+        self.assertEqual(result["results"][0]["security"], "tls")
+        self.assertEqual(result["subscription_revision"], "d" * 32)
         self.assertEqual(self.scanner.calls, 1)
         self.assertNotIn("subscription_sha256", result)
         self.assertEqual(self.jobs.path.stat().st_mode & 0o777, 0o600)
+
+    def test_completed_results_keep_the_original_revision_and_legacy_jobs_are_unknown(self):
+        job = self.jobs.start("demo")
+        self.scanner.release.set()
+        self.jobs.tick()
+        self.jobs.thread.join(2)
+        self.scanner.revision = "e" * 32
+        result = DiagnosticJobs(self.root).status(job["job_id"])
+        self.assertEqual(result["subscription_revision"], "d" * 32)
+        self.assertEqual(self.scanner.calls, 1)
+        stored = json.loads(self.jobs.path.read_text())
+        stored.pop("subscription_revision")
+        self.jobs._save(stored)
+        legacy = DiagnosticJobs(self.root).status(job["job_id"])
+        self.assertIsNone(legacy["subscription_revision"])
+        self.assertEqual(legacy["results"], result["results"])
 
     def test_cancel_from_another_http_request_reaches_running_worker(self):
         job = self.jobs.start("demo")

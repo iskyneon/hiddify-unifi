@@ -17,10 +17,10 @@ import tempfile
 import time
 
 from .endpoint import EndpointError, render_proxy
-from .protocols import metadata_reason
+from .protocols import metadata_reason, public_connection_metadata
 from .https_probe import ProbeError, clean_environment, probe_https, run_capture, stop_process
 from .subscriptions import (MAX_DOWNLOAD, SubscriptionError, SubscriptionStore,
-                            atomic_write, check_alias, endpoints_from_config)
+                            atomic_write, check_alias, endpoints_from_config, record_revision)
 
 MAX_CANDIDATES = 100
 PROBE_OWNER = "hiddify-unifi-candidate-probe"
@@ -49,7 +49,7 @@ def candidate_metadata(entry) -> dict:
             "endpoint_id": identifier if isinstance(identifier, str) and ID.fullmatch(identifier) else "",
             "name": name if valid else "Unsupported server",
             "protocol": protocol if valid else "unknown", "compatible": compatible,
-            "reason": reason}
+            "reason": reason, **public_connection_metadata(entry)}
 
 
 def _settings(root):
@@ -152,6 +152,7 @@ class CandidateScanner:
     def candidates(self, alias, candidate_ids=None, exclude_ids=None):
         record, _, digest = self._snapshot(alias, time.monotonic() + 5, lambda: False)
         return {"alias": alias, "subscription_sha256": digest,
+                "subscription_revision": record_revision(record),
                 "candidates": self._selection(record, candidate_ids, exclude_ids)}
 
     @contextmanager
@@ -356,8 +357,16 @@ class CandidateScanner:
         preparation_error = None
         try:
             parsed = self._parse(raw, limit, deadline, stop)
+            # A pre-metadata registry stays readable. Use the same parsed
+            # snapshot already needed for probes, without downloading again,
+            # changing the stored subscription, or guessing from server names.
+            details = {row["id"]: public_connection_metadata(row)
+                       for row in endpoints_from_config(parsed)}
+            entries = [{**entry, **details.get(entry["id"], {})} for entry in entries]
         except CandidateError as error:
             preparation_error = error.code
+        except SubscriptionError:
+            preparation_error = "parse-failed"
         rows = {}
 
         def check(entry):
