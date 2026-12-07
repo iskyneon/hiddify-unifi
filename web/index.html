@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light dark">
+<title>Hiddify Client · UniFi</title>
+<link rel="stylesheet" href="/proxy/network/hiddify-native/ui/styles.css">
+<script defer src="/proxy/network/hiddify-native/ui/app.js"></script>
+</head><body>
+<div class="shell">
+<header class="topbar"><div class="brand"><div class="logo">H</div><div><strong>Hiddify Client</strong><small>UniFi Gateway Integration</small></div></div><div class="top-actions"><span id="panel-status" class="pill" role="status">Connecting to UniFi</span><button id="refresh" class="button secondary" type="button">Refresh</button></div></header>
+<div class="layout">
+<nav class="tabs" aria-label="Hiddify sections">
+<button class="tab active" aria-current="page" type="button" data-tab="overview">Overview</button>
+<button class="tab" type="button" data-tab="subscriptions">Subscriptions</button>
+<button class="tab" type="button" data-tab="connections">Connections</button>
+<button class="tab" type="button" data-tab="integration">UniFi Integration</button>
+</nav>
+<main>
+<div class="notice" role="note"><strong>Development preview.</strong> The panel is read-only. No VPN client, UniFi policy or gateway route will be created or enabled here.</div>
+<div id="error" class="alert" role="alert" hidden></div>
+<section id="screen-overview" class="screen" aria-labelledby="heading-overview">
+<div class="section-head"><h1 id="heading-overview">Overview</h1><p>Local gateway control plane and native UniFi compatibility.</p></div>
+<div class="metrics">
+<article class="metric"><label>Subscriptions</label><strong id="metric-subscriptions">—</strong></article>
+<article class="metric"><label>Available endpoints</label><strong id="metric-endpoints">—</strong></article>
+<article class="metric"><label>Staged connections</label><strong id="metric-staged">—</strong></article>
+<article class="metric"><label>Native VPN clients</label><strong id="metric-native">—</strong></article>
+</div>
+<div class="split">
+<article class="panel"><h2>Gateway status</h2><dl class="facts">
+<dt>Namespace</dt><dd id="fact-namespace">—</dd><dt>Isolation</dt><dd id="fact-isolation">—</dd>
+<dt>UniFi Network API</dt><dd id="fact-api">—</dd><dt>Panel version</dt><dd id="fact-version">—</dd>
+</dl></article>
+<article class="panel"><h2>Coexistence with Amnezia UniFi</h2>
+<p class="muted">Hiddify uses ports 53001–53004, separate from the AmneziaWG 52001–52004 range.</p>
+<dl class="facts"><dt>AmneziaWG ports used</dt><dd id="fact-awg">—</dd>
+<dt>Hiddify ports used</dt><dd id="fact-hiddify">—</dd>
+<dt>Free native client slots</dt><dd id="fact-capacity">—</dd></dl>
+<p class="footnote">This preview never changes existing VPN profiles or PBR policies.</p>
+</article></div></section>
+<section id="screen-subscriptions" class="screen" hidden aria-labelledby="heading-subscriptions">
+<div class="section-head"><h1 id="heading-subscriptions">Subscriptions</h1><p>Saved subscription inventory. Sensitive URLs and credentials are never displayed.</p></div>
+<article class="panel table-panel"><div class="table-wrap">
+<table><thead><tr><th>Alias</th><th>Endpoints</th><th>Last updated</th></tr></thead><tbody id="subscription-rows"></tbody></table>
+</div><p id="subscriptions-empty" class="empty" hidden>No subscriptions have been saved on this gateway.</p></article>
+<p class="footnote">Import and refresh are currently CLI-only development operations. A GitHub Actions subscription does not automatically install on UniFi.</p>
+</section>
+<section id="screen-connections" class="screen" hidden aria-labelledby="heading-connections">
+<div class="section-head"><h1 id="heading-connections">Connections</h1><p>Reserved VPN slots. No private keys or remote proxy addresses are displayed.</p></div>
+<article class="panel table-panel"><div class="table-wrap">
+<table><thead><tr><th>Slot</th><th>TUN</th><th>WG bridge</th><th>UDP port</th><th>Engine</th><th>Native profile</th><th>PBR</th></tr></thead><tbody id="connection-rows"></tbody></table>
+</div></article><p class="footnote">Staged means a configuration file exists, not that a tunnel is active.</p>
+</section>
+<section id="screen-integration" class="screen" hidden aria-labelledby="heading-integration">
+<div class="section-head"><h1 id="heading-integration">UniFi Integration</h1><p>Preview a disabled VPN Client and disabled policy-based route.</p></div>
+<div class="split">
+<article class="panel"><h2>Prepare a plan <span class="tag">Preview only</span></h2>
+<form id="plan-form">
+<label for="profile-name">VPN client name</label>
+<input id="profile-name" type="text" autocomplete="off" maxlength="64" required value="Hiddify VPN">
+<label for="profile-slot">Connection slot</label><select id="profile-slot" required>
+<option value="1">Slot 1</option><option value="2">Slot 2</option><option value="3">Slot 3</option><option value="4">Slot 4</option>
+</select>
+<label for="target-network">LAN network to route</label><select id="target-network" required><option value="">Select a LAN network</option></select>
+<p class="footnote">Only one explicitly selected LAN can be previewed; an all-client rule is not offered.</p>
+<button id="plan-button" class="button primary" type="submit" disabled>Preview configuration</button>
+</form></article>
+<article class="panel"><h2>Proposed changes</h2>
+<div id="plan-placeholder" class="muted">Select a staged slot and LAN network to preview the intended changes.</div>
+<div id="plan-result" hidden><dl class="facts">
+<dt>Native VPN Client</dt><dd id="preview-profile">—</dd>
+<dt>Policy-Based Routing</dt><dd id="preview-route">—</dd>
+<dt>Kill Switch</dt><dd id="preview-killswitch">—</dd>
+<dt>Routing activated</dt><dd>Never in preview</dd></dl>
+<p class="footnote">This preview does not apply the proposed configuration.</p></div>
+</article></div></section>
+</main></div>
+<footer>Independent community project · <a href="https://github.com/iskyneon/hiddify-unifi" target="_blank" rel="noopener noreferrer">GitHub repository</a> · Pre-alpha</footer>
+</div></body></html>
