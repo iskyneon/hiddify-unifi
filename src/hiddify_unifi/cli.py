@@ -11,6 +11,7 @@ import subprocess
 import sys
 from . import __version__
 from .subscriptions import SubscriptionError, SubscriptionStore
+from .namespace import Namespace, NamespaceError
 
 
 def doctor(core: str) -> dict:
@@ -58,6 +59,14 @@ def _parser() -> argparse.ArgumentParser:
     remove = actions.add_parser("remove", help="Delete saved subscription")
     remove.add_argument("alias")
     actions.add_parser("list", help="List subscriptions without URLs or credentials")
+    network = sub.add_parser("namespace", help="Isolated namespace prototype; no VPN route")
+    ns = network.add_subparsers(dest="action", required=True)
+    ns.add_parser("plan", help="Print changes without applying them")
+    ns.add_parser("status", help="Read-only route inspection")
+    prepare = ns.add_parser("prepare", help="Create a blocked namespace only")
+    prepare.add_argument("--confirm-experimental", action="store_true")
+    remove_ns = ns.add_parser("remove", help="Remove own empty namespace")
+    remove_ns.add_argument("--confirm-experimental", action="store_true")
     return parser
 
 
@@ -66,6 +75,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "doctor":
             result = doctor(args.core)
+        elif args.command == "namespace":
+            ns = Namespace(args.home)
+            if args.action == "plan":
+                result = ns.plan()
+            elif args.action == "status":
+                result = ns.status()
+            elif args.action == "prepare":
+                result = ns.prepare(confirm=args.confirm_experimental)
+            else:
+                result = ns.remove(confirm=args.confirm_experimental)
         else:
             store = SubscriptionStore(args.home, core_binary=args.core)
             if args.action == "add":
@@ -87,9 +106,9 @@ def main(argv: list[str] | None = None) -> int:
                 result = {"removed": args.alias}
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
-    except (SubscriptionError, OSError) as exc:
+    except (SubscriptionError, NamespaceError, OSError) as exc:
         # Never print an upstream exception chain or the secret URL.
-        if isinstance(exc, SubscriptionError):
+        if isinstance(exc, (SubscriptionError, NamespaceError)):
             print("Error: " + str(exc), file=sys.stderr)
         else:
             print("Error: Unable to access local configuration", file=sys.stderr)
