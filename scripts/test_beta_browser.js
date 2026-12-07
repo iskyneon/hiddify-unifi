@@ -94,9 +94,40 @@ async function exercise(browser,kind){
   await page.getByRole("heading",{name:"Home VPN",exact:true}).waitFor();
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),"Mobile page must not overflow horizontally");
   await page.screenshot({path:path.join(output,kind+"-connections-mobile.png"),fullPage:true});
+  // Reproduce the reported stopped -> Automatic + Enable edit with a blocked
+  // enqueue response, then leave the accepted candidate worker in selection.
+  await page.setViewportSize({width:1440,height:1000});
+  Object.assign(api.state.connections[0],{enabled:false,native_enabled:false,state:"disabled",selection_mode:"manual",public_ip:null,latency_ms:null});
+  await page.getByRole("button",{name:"Connect",exact:true}).waitFor();
+  await page.getByRole("button",{name:"Edit",exact:true}).click();
+  await page.getByLabel("Server selection",{exact:true}).selectOption("automatic");
+  await page.getByLabel("Enable connection",{exact:true}).check();
+  const enqueue=api.holdNext("connections/update"),readsBefore=api.calls.filter(call=>call.path==="state").length;
+  await page.getByRole("button",{name:"Save changes",exact:true}).click();
+  await page.getByText("Requesting server selection…",{exact:true}).first().waitFor();
+  await navClick("Events");await page.getByText("Native connection verified online.",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"Settings",exact:true}).click();
+  assert.equal(await page.getByLabel("Check interval (seconds)",{exact:true}).inputValue(),"20");
+  await page.waitForResponse(response=>response.url().endsWith("/api/state")&&response.status()===200);
+  assert.ok(api.calls.filter(call=>call.path==="state").length>readsBefore,"State polling must continue while enqueue is blocked");
+  await navClick("Connections");
+  const historyRead=page.waitForResponse(response=>response.url().endsWith("/api/history")&&response.status()===200);
+  await page.getByRole("button",{name:"1 h",exact:true}).click();await historyRead;
+  assert.equal(enqueue.signal.aborted,false,"Navigation must not cancel the submitted selection");
+  enqueue.release();await page.getByRole("button",{name:"Save changes",exact:true}).waitFor({state:"hidden"});
+  await page.getByText("Waiting to select a server…",{exact:true}).waitFor();
+  Object.assign(api.state.connection_operation,{state:"running",phase:"selecting",tested:1,healthy:1});
+  await page.getByText("1 of 2 servers checked · 1 healthy",{exact:true}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"Edit",exact:true}).isDisabled(),true);
+  assert.equal(await page.getByRole("button",{name:"Stop",exact:true}).isEnabled(),true);
+  await page.getByRole("button",{name:"Cancel selection",exact:true}).click();
+  await page.getByText("Cancelling server selection…",{exact:true}).waitFor();
+  api.completeSelection("cancelled");await page.getByText("Server selection cancelled",{exact:true}).waitFor();
+  assert.equal(api.state.connections[0].network_id,"native-1");assert.equal(api.state.connections[0].enabled,false);
+  assert.equal(api.calls.filter(call=>call.path==="connections/update").length,1,"A slow selection must not cause a repeated mutation");
   assert.deepEqual(errors,[],"Browser errors");
   assert.equal(api.calls.filter(call=>call.method==="PUT").length,0,"Review must not write policy rules");
-  await context.close();console.log("PASS "+kind+": exact assets rendered, settings/events/history/diagnostics/policies exercised, desktop/mobile screenshots captured");
+  await context.close();console.log("PASS "+kind+": exact assets rendered, settings/events/history/diagnostics/policies exercised, desktop/mobile screenshots captured; blocked selection keeps navigation and reads active, then cancels");
 }
 (async()=>{
   fs.mkdirSync(output,{recursive:true});

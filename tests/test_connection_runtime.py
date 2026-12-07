@@ -59,6 +59,16 @@ class RuntimeTests(unittest.TestCase):
     def create(self, enabled=True):
         return self.manager.create("Home VPN", "main", A, enabled)
 
+    def test_connection_job_scheduler_is_ticked_without_occupying_health_executor(self):
+        jobs = MagicMock()
+        self.daemon.connection_jobs = jobs
+        self.daemon.tick()
+        jobs.tick.assert_called_once_with()
+        self.assertEqual(self.executor.jobs, [])
+        self.daemon.close()
+        jobs.close.assert_called_once_with()
+        self.daemon.connection_jobs = None
+
     def settle(self):
         self.daemon.tick()
         self.daemon.tick()

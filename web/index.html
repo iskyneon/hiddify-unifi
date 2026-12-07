@@ -19,6 +19,7 @@
 <p id="error" class="alert" role="alert" hidden></p>
 <p id="notice" class="feedback" role="status" hidden></p>
 <section id="screen-connections" class="screen" aria-label="Connections">
+<p id="connection-operation-error" class="alert" role="alert" hidden></p>
 <section id="delete-dialog" class="panel delete-dialog" role="alertdialog" aria-labelledby="delete-heading" hidden>
 <h2 id="delete-heading">Delete connection?</h2><p class="muted">This removes the saved connection and its native UniFi VPN profile. The subscription is retained.</p><p id="delete-reason" class="alert" hidden></p>
 <div class="actions"><button id="delete-cancel" type="button" class="button">Cancel deletion</button><button id="delete-confirm" type="button" class="button danger">Delete connection</button></div>
@@ -30,6 +31,7 @@
 <aside id="connection-editor" class="panel editor" aria-labelledby="editor-heading" hidden>
 <div class="section-head"><h2 id="editor-heading">Add connection</h2><button id="editor-close" type="button" class="button">Close</button></div>
 <p id="editor-warning" class="alert" hidden></p>
+<p id="connection-submit-status" class="feedback" role="status" hidden></p>
 <form id="connection-form">
 <label for="connection-name">Connection name</label><input id="connection-name" type="text" maxlength="64" autocomplete="off" required>
 <label for="connection-subscription">Subscription</label><select id="connection-subscription" required><option value="">Select a subscription</option></select>

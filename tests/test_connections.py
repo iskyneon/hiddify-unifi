@@ -469,6 +469,36 @@ class ManagedConnectionsTests(unittest.TestCase):
         self.assertIn(1, self.runtime.running)
         self.assertEqual(self.api.calls, [("create",)])
 
+    def test_native_stop_during_server_probe_wins_without_enable_put_or_old_core_restart(self):
+        first = self.create()
+        record = managed.read_record(self.root, 1)
+        record.update(pending_enabled=True, pending_since=self.now)
+        managed.write_record(self.root, record)
+        before = (self.root / "managed/1/core.json").read_bytes()
+        self.api.calls.clear()
+        self.runtime.calls.clear()
+
+        def native_stop():
+            self.assertEqual(managed.read_record(self.root, 1)["transaction"]["kind"], "update")
+            self.api.items[0].update(enabled=False, name="Stopped directly in UniFi")
+
+        self.runtime.probe_hook = native_stop
+        with self.assertRaisesRegex(managed.ConnectionError, "Native settings changed"):
+            self.manager.update(1, "Changed server", "main", B, True, expected_id=first["connection_id"])
+        record = managed.read_record(self.root, 1)
+        self.assertFalse(record["enabled"])
+        self.assertEqual(record["name"], "Stopped directly in UniFi")
+        self.assertEqual(record["endpoint_id"], A)
+        self.assertIsNone(record["transaction"])
+        self.assertNotIn("pending_enabled", record)
+        self.assertNotIn("pending_since", record)
+        self.assertEqual((self.root / "managed/1/core.json").read_bytes(), before)
+        self.assertFalse(self.api.items[0]["enabled"])
+        self.assertEqual(self.api.items[0]["name"], "Stopped directly in UniFi")
+        self.assertEqual(self.api.calls, [])
+        self.assertEqual(self.runtime.calls.count(("start", 1)), 1)
+        self.assertFalse(self.runtime.running)
+
     def test_failed_last_ownership_read_before_put_restores_local_config_and_remains_editable(self):
         self.create()
         core = (self.root / "managed/1/core.json").read_bytes()

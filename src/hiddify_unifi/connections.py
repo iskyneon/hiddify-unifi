@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import threading
 import time
 
 from .binding import BindingError, query_native_clients_raw, verify_native_binding
@@ -299,7 +300,19 @@ class ConnectionManager:
         except (OSError, ValueError) as error:
             raise ConnectionError("The subscription changed during server selection; try again") from error
 
-    def choose_candidate(self, alias, candidate_ids, *, exclude_ids=None, cancelled=None):
+    @staticmethod
+    def _cancelled(cancelled):
+        if cancelled and cancelled():
+            raise ConnectionError("Connection operation was cancelled before applying changes")
+
+    @classmethod
+    def _before_commit(cls, cancelled, before_commit):
+        cls._cancelled(cancelled)
+        if before_commit is not None:
+            before_commit()
+
+    def choose_candidate(self, alias, candidate_ids, *, exclude_ids=None, cancelled=None,
+                         on_progress=None):
         if cancelled and cancelled():
             raise ConnectionError("Automatic server selection was cancelled")
         if self.scanner is None:
@@ -308,8 +321,23 @@ class ConnectionManager:
         try:
             from .settings import load
             measured_settings = load(self.root)
+            measured, progress_lock = {}, threading.Lock()
+
+            def progress(row, completed=False):
+                if on_progress is None:
+                    return
+                with progress_lock:
+                    if completed and isinstance(row, dict) and isinstance(row.get("endpoint_id"), str):
+                        measured[row["endpoint_id"]] = row.get("healthy") is True
+                    on_progress({"phase": "selecting", "tested": len(measured),
+                                 "total": len(candidate_ids or []), "healthy": sum(measured.values()),
+                                 "message": "Checking candidate servers"})
+
+            progress({})
             result = self.scanner.scan(alias, candidate_ids, exclude_ids or [], cancelled=cancelled,
-                                       samples=3, time_budget=80)
+                                       samples=3, time_budget=80,
+                                       **({"on_progress": progress,
+                                           "on_result": lambda row: progress(row, True)} if on_progress else {}))
             if load(self.root) != measured_settings:
                 raise ConnectionError("Health settings changed during server selection; try again")
             if result.get("cancelled") or cancelled and cancelled():
@@ -513,18 +541,24 @@ class ConnectionManager:
             raise ConnectionError("Managed connection was not found")
         return result
 
-    def create(self, name, alias, endpoint_id, enabled=True, *, selection_mode="manual", candidate_ids=None) -> dict:
+    def create(self, name, alias, endpoint_id, enabled=True, *, selection_mode="manual", candidate_ids=None,
+               expected_generation=None, cancelled=None, on_progress=None, before_commit=None) -> dict:
+        if expected_generation is not None:
+            raise ConnectionError("A new connection cannot have an existing generation")
+        self._cancelled(cancelled)
         selection_mode, candidate_ids = selection_options(selection_mode, candidate_ids)
         scan_digest = None
         if selection_mode == "automatic" and enabled is True:
             selection(name, alias, endpoint_id or "0" * 16, enabled)
             self._capacity(self._inventory(), enabled)
-            endpoint_id, scan_digest = self.choose_candidate(alias, candidate_ids)
+            endpoint_id, scan_digest = self.choose_candidate(alias, candidate_ids, cancelled=cancelled,
+                                                            on_progress=on_progress)
         with locked(self.root, timeout=0, operation=True):
-            return self._create(name, alias, endpoint_id, enabled, selection_mode, candidate_ids, scan_digest)
+            return self._create(name, alias, endpoint_id, enabled, selection_mode, candidate_ids, scan_digest,
+                                cancelled=cancelled, before_commit=before_commit)
 
     def _create(self, name, alias, endpoint_id, enabled=True, selection_mode="manual", candidate_ids=None,
-                scan_digest=None) -> dict:
+                scan_digest=None, *, cancelled=None, before_commit=None) -> dict:
         selection_mode, candidate_ids = selection_options(selection_mode, candidate_ids)
         name, alias, endpoint_id, enabled = selection(name, alias, endpoint_id, enabled)
         networks = self._inventory()
@@ -557,6 +591,7 @@ class ConnectionManager:
                          and slot_spec(s)["bridge_port"] not in occupied), None)
             if slot is None:
                 raise ConnectionError("No free managed connection slot; existing or legacy profiles are reserved")
+            self._before_commit(cancelled, before_commit)
             record = {"schema": 1, "owner": OWNER, "slot": slot, "generation": 1, "name": name,
                       "connection_id": secrets.token_hex(16),
                       "alias": alias, "endpoint_id": endpoint_id, "enabled": enabled, "network_id": "",
@@ -653,26 +688,37 @@ class ConnectionManager:
             raise ConnectionError("The native VPN Client is missing; no replacement profile will be created automatically")
         return record, identity, native, core, profile
 
-    def _expected(self, slot, expected_id):
-        if expected_id is None:
+    def _expected(self, slot, expected_id, expected_generation=None):
+        if expected_id is None and expected_generation is None:
             return
         with locked(self.root):
             record = read_record(self.root, slot_number(slot))
-            if not isinstance(expected_id, str) or record["connection_id"] != expected_id:
+            if expected_id is not None and (not isinstance(expected_id, str) or record["connection_id"] != expected_id):
                 raise ConnectionError("This connection was replaced; refresh before applying changes")
+            if expected_generation is not None and (type(expected_generation) is not int
+                                                    or record["generation"] != expected_generation):
+                raise ConnectionError("Connection settings changed while the operation was waiting")
 
     def update(self, slot, name, alias, endpoint_id, enabled, *, expected_id=None,
-               selection_mode=None, candidate_ids=None) -> dict:
+               selection_mode=None, candidate_ids=None, expected_generation=None,
+               cancelled=None, on_progress=None, before_commit=None) -> dict:
         return self._perform_update(slot, name, alias, endpoint_id, enabled, expected_id=expected_id,
-                                    selection_mode=selection_mode, candidate_ids=candidate_ids)
+                                    selection_mode=selection_mode, candidate_ids=candidate_ids,
+                                    expected_generation=expected_generation, cancelled=cancelled,
+                                    on_progress=on_progress, before_commit=before_commit)
 
     def _perform_update(self, slot, name, alias, endpoint_id, enabled, *, expected_id=None,
-                        selection_mode=None, candidate_ids=None, force_selection=False):
+                        selection_mode=None, candidate_ids=None, force_selection=False,
+                        expected_generation=None, cancelled=None, on_progress=None, before_commit=None):
+        self._cancelled(cancelled)
         scan = None
         with locked(self.root):
             snapshot = read_record(self.root, slot_number(slot))
         if expected_id is not None and snapshot["connection_id"] != expected_id:
             raise ConnectionError("This connection was replaced; refresh before applying changes")
+        if expected_generation is not None and (type(expected_generation) is not int
+                                                or snapshot["generation"] != expected_generation):
+            raise ConnectionError("Connection settings changed while the operation was waiting")
         mode, candidates = selection_options(snapshot.get("selection_mode", "manual") if selection_mode is None else selection_mode,
                                               snapshot.get("candidate_ids", []) if candidate_ids is None else candidate_ids)
         if mode == "automatic" and enabled is True:
@@ -688,20 +734,26 @@ class ConnectionManager:
                          or alias != snapshot["alias"] or candidates != snapshot.get("candidate_ids", []))
             if selecting:
                 endpoint_id, digest = self.choose_candidate(alias, candidates,
-                                                            cancelled=lambda: self._selection_cancelled(snapshot))
+                    cancelled=lambda: bool(cancelled and cancelled()) or self._selection_cancelled(snapshot),
+                    on_progress=on_progress)
                 scan = {"digest": digest, "snapshot": snapshot, "profile": profile}
                 if force_selection:
                     name = profile.get("name", name)
         with locked(self.root, timeout=0, operation=True):
-            self._expected(slot, expected_id)
+            self._cancelled(cancelled)
+            self._expected(slot, expected_id, expected_generation)
             if scan:
                 with locked(self.root):
                     self._current(scan["snapshot"])
-            return self._update(slot, name, alias, endpoint_id, enabled, mode, candidates, scan)
+            return self._update(slot, name, alias, endpoint_id, enabled, mode, candidates, scan,
+                                expected_generation=expected_generation, cancelled=cancelled,
+                                before_commit=before_commit)
 
     def _update(self, slot, name, alias, endpoint_id, enabled, selection_mode=None, candidate_ids=None,
-                scan=None) -> dict:
+                scan=None, *, expected_generation=None, cancelled=None, before_commit=None) -> dict:
         record, identity, native, core, profile = self._ready(slot)
+        if expected_generation is not None and record["generation"] != expected_generation:
+            raise ConnectionError("Connection settings changed while the operation was waiting")
         selection_mode, candidate_ids = selection_options(
             record.get("selection_mode", "manual") if selection_mode is None else selection_mode,
             record.get("candidate_ids", []) if candidate_ids is None else candidate_ids)
@@ -728,6 +780,7 @@ class ConnectionManager:
         before = copy.deepcopy(record)
         with locked(self.root):
             self._current(record)
+            self._before_commit(cancelled, before_commit)
             path = folder(self.root, slot)
             atomic_write(path / "core.previous.json", core)
             atomic_write(path / "rollback.json", (json.dumps(before, sort_keys=True) + "\n").encode())
@@ -753,15 +806,30 @@ class ConnectionManager:
                 raise ConnectionError("The new server failed; the previous configuration was restored") from error
         # Ownership was verified before this operation; refresh immediately
         # before mutation too, so another administrator's replacement is refused.
+        restore_before, native_changed = before, False
         try:
             latest = self._inventory()
             current_profile = profile_for(record, native, latest)
             if current_profile is None:
                 raise ConnectionError("The native VPN Client disappeared before the update")
+            if any(current_profile.get(key) != profile.get(key) for key in ("_id", "name", "enabled")):
+                # Native Stop/rename wins while the slow local probe is in
+                # progress. The daemon deliberately skips this transaction,
+                # so its generation counter alone cannot detect that change.
+                native_changed = True
+                restore_before = copy.deepcopy(before)
+                restore_before.update(enabled=current_profile["enabled"], native_enabled=current_profile["enabled"])
+                restore_before.pop("pending_enabled", None)
+                restore_before.pop("pending_since", None)
+                current_name = current_profile.get("name")
+                if isinstance(current_name, str) and 1 <= len(current_name) <= 64 and not any(ord(c) < 32 for c in current_name):
+                    restore_before["name"] = current_name
+                raise ConnectionError("The native connection changed during server verification")
             self._capacity(latest, enabled, current_profile["_id"])
         except Exception as error:
-            self._restore(record, before, core)
-            raise ConnectionError("Native settings could not be verified before the update; the previous local configuration was restored") from error
+            self._restore(record, restore_before, core)
+            raise ConnectionError("Native settings changed during server verification; the previous server was restored and native changes were retained"
+                                  if native_changed else "Native settings could not be verified before the update; the previous local configuration was restored") from error
         with locked(self.root):
             self._current(record)
             self._save(record, transaction={"kind": "update", "submitted": True})
@@ -811,17 +879,23 @@ class ConnectionManager:
                         current = self._current(before)
                         self._save(current, state="offline", message="Previous configuration restored; engine restart is pending")
 
-    def set_enabled(self, slot, enabled, *, expected_id=None) -> dict:
+    def set_enabled(self, slot, enabled, *, expected_id=None, expected_generation=None,
+                    cancelled=None, on_progress=None, before_commit=None) -> dict:
+        self._cancelled(cancelled)
         if enabled is True:
             with locked(self.root):
                 snapshot = read_record(self.root, slot_number(slot))
             if snapshot.get("selection_mode", "manual") == "automatic":
                 return self._perform_update(slot, snapshot["name"], snapshot["alias"], snapshot["endpoint_id"], enabled,
-                                            expected_id=expected_id, force_selection=True)
+                                            expected_id=expected_id, force_selection=True,
+                                            expected_generation=expected_generation, cancelled=cancelled,
+                                            on_progress=on_progress, before_commit=before_commit)
         with locked(self.root, timeout=0, operation=True):
-            self._expected(slot, expected_id)
+            self._expected(slot, expected_id, expected_generation)
             record, _, _, _, profile = self._ready(slot)
-            return self._update(slot, profile.get("name", record["name"]), record["alias"], record["endpoint_id"], enabled)
+            return self._update(slot, profile.get("name", record["name"]), record["alias"], record["endpoint_id"], enabled,
+                                expected_generation=expected_generation, cancelled=cancelled,
+                                before_commit=before_commit)
 
     def switch_local(self, snapshot, endpoint_id, subscription_digest, *, connecting=False):
         """Change only the owned Core configuration; never call the native API.

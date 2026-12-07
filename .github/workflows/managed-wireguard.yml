@@ -140,9 +140,9 @@ jobs:
           for script in deploy/*.sh; do bash -n "$script"; done
           python3 src/build.py
           cd dist
-          sha256sum -c hiddify-unifi-v0.3.1b.sha256
+          sha256sum -c hiddify-unifi-v0.3.2b.sha256
           cd ..
-          sh dist/hiddify-unifi-v0.3.1b.run --extract "$RUNNER_TEMP/managed-product"
+          sh dist/hiddify-unifi-v0.3.2b.run --extract "$RUNNER_TEMP/managed-product"
           test -x "$RUNNER_TEMP/managed-product/package/src/bin/hiddify-core"
           test -f "$RUNNER_TEMP/managed-product/package/deploy/hiddify-unifi-connections.service"
           test -f "$RUNNER_TEMP/managed-product/package/src/hiddify_unifi/connections.py"
@@ -151,7 +151,7 @@ jobs:
         with:
           name: hiddify-unifi-managed-development-${{ github.sha }}
           path: |
-            dist/hiddify-unifi-v0.3.1b.run
-            dist/hiddify-unifi-v0.3.1b.sha256
+            dist/hiddify-unifi-v0.3.2b.run
+            dist/hiddify-unifi-v0.3.2b.sha256
           if-no-files-found: error
           retention-days: 14

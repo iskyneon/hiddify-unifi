@@ -30,7 +30,8 @@ from .subscriptions import SubscriptionStore, SubscriptionError, public_subscrip
 from .client_runtime import TestClient, ClientError
 from .unifi_api import LocalUniFiAPI, UniFiAPIError, valid_object_id
 from .unifi_pilot import NativePilot, ProvisionError
-from .connections import ConnectionManager, ConnectionError, locked, records
+from .connections import ConnectionManager, ConnectionError, locked, records, read_record
+from .connection_jobs import ConnectionJobs, ConnectionJobError
 from .endpoint import EndpointError
 from .candidates import CandidateError
 from .diagnostics import DiagnosticError
@@ -117,11 +118,19 @@ class StateProvider:
                 self._ui_checked = time.monotonic()
             native_ui = self._ui_state
         connections = ConnectionManager(self.root, api).list()
+        operation_error = None
+        try:
+            connection_operation = ConnectionJobs(self.root).status()
+        except (ConnectionJobError, OSError):
+            connection_operation = None
+            operation_error = "Connection operation status is unavailable; refresh before changing connections"
         for subscription in subscriptions:
             subscription["used_by"] = [{"connection_id": row.get("connection_id"), "name": row.get("name", "Connection")}
                                        for row in connections if row.get("alias") == subscription["alias"]]
         return {
             "connections": connections,
+            "connection_operation": connection_operation,
+            "connection_operation_error": operation_error,
             "version": __version__,
             "channel": __channel__,
             "mode": "native-connections",
@@ -139,6 +148,15 @@ class StateProvider:
 
     def connection_action(self, owner: dict, path: str, data: dict) -> dict:
         """Explicit saved-connection operations, never implicit policy changes."""
+        jobs = ConnectionJobs(self.root)
+        if path in ("/connections/operation/status", "/connections/operation/cancel"):
+            allowed = {"job_id"}
+            if (not isinstance(data, dict) or set(data) - allowed
+                    or path.endswith("/cancel") and set(data) != allowed):
+                raise PanelError("Select the current connection operation")
+            if path.endswith("/cancel"):
+                return jobs.cancel(data["job_id"])
+            return jobs.status(data.get("job_id"))
         fields = {
             "/connections/create": {"name", "alias", "endpoint_id", "enabled"},
             "/connections/update": {"slot", "connection_id", "name", "alias", "endpoint_id", "enabled"},
@@ -146,6 +164,8 @@ class StateProvider:
             "/connections/delete": {"slot", "connection_id"},
         }
         optional = {"selection_mode", "candidate_ids"} if path in ("/connections/create", "/connections/update") else set()
+        if path in ("/connections/create", "/connections/update", "/connections/enable"):
+            optional = optional | {"request_id"}
         if (not isinstance(data, dict) or path not in fields
                 or not fields[path] <= set(data) or set(data) - fields[path] - optional):
             raise PanelError("Invalid connection operation or parameters")
@@ -156,8 +176,34 @@ class StateProvider:
             raise PanelError("Refresh and select the current saved connection")
         if "enabled" in data and type(data["enabled"]) is not bool:
             raise PanelError("Choose whether to enable the connection")
+        if "request_id" in data and (not isinstance(data["request_id"], str)
+                or not re.fullmatch(r"[a-f0-9]{32}", data["request_id"])):
+            raise PanelError("Invalid connection request identifier")
+        command = {key: value for key, value in data.items() if key != "request_id"}
+        mode = data.get("selection_mode", "manual")
+        if (path in ("/connections/update", "/connections/enable")
+                and "selection_mode" not in data and data.get("enabled") is True):
+            with locked(self.root):
+                current = read_record(self.root, data["slot"])
+            if current["connection_id"] != data["connection_id"]:
+                raise PanelError("This connection was replaced; refresh before applying changes")
+            mode = current.get("selection_mode", "manual")
+        if data.get("enabled") is True and mode == "automatic":
+            return {"operation": jobs.start(owner, path.rsplit("/", 1)[-1], command,
+                                             request_id=data.get("request_id"))}
+        if "slot" in data:
+            if data.get("enabled") is False:
+                # Cancellation is recorded before Stop changes generation, so
+                # an in-flight candidate scan cannot later enable this profile.
+                jobs.cancel_for(data["slot"], data["connection_id"])
+            else:
+                operation = jobs.status()
+                if (operation and operation.get("state") in ("queued", "running", "cancelling")
+                        and operation.get("slot") == data["slot"]
+                        and operation.get("connection_id") == data["connection_id"]):
+                    raise PanelError("Wait for or cancel this connection's server selection before editing it")
         manager = ConnectionManager(self.root, LocalUniFiAPI(owner))
-        selection = {key: data[key] for key in optional if key in data}
+        selection = {key: data[key] for key in ("selection_mode", "candidate_ids") if key in data}
         if path == "/connections/create":
             return manager.create(data["name"], data["alias"], data["endpoint_id"], data["enabled"], **selection)
         if path == "/connections/update":
@@ -426,6 +472,7 @@ def make_handler(provider: StateProvider):
                      "/native/inspect", "/native/rollback-disabled",
                      "/connections/create", "/connections/update",
                      "/connections/enable", "/connections/delete",
+                     "/connections/operation/status", "/connections/operation/cancel",
                      "/settings/get", "/settings/update", "/events/list", "/history",
                      "/diagnostics/start", "/diagnostics/status", "/diagnostics/cancel"}
             if self.path not in paths:
@@ -462,7 +509,7 @@ def make_handler(provider: StateProvider):
             except (PanelError, ProvisionError, UniFiAPIError, ClientError,
                     SubscriptionError, EngineConfigError, BindingError,
                     BridgeError, DataplaneError, ConnectionError, EndpointError, settings.SettingsError,
-                    CandidateError, DiagnosticError) as exc:
+                    CandidateError, DiagnosticError, ConnectionJobError) as exc:
                 return self.reply({"error": str(exc)}, 400)
             except (ValueError, KeyError, TypeError):
                 return self.reply({"error": "Invalid JSON request"}, 400)
