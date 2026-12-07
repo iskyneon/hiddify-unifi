@@ -35,6 +35,10 @@ class Runner:
         self.commands.append(argv)
         if argv == ("systemctl", "is-active", "--quiet", "hiddify-unifi-client.service"):
             rc = 0 if self.active else 3
+        elif argv[:2] == ("systemctl", "reset-failed"):
+            rc = 0
+        elif argv[:2] == ("systemctl", "show"):
+            rc = 0
         elif argv[:2] == ("systemctl", "start"):
             self.active = True
             rc = 0
@@ -45,7 +49,7 @@ class Runner:
             rc = 0
         else:
             raise AssertionError("Unexpected system command: " + repr(argv))
-        return type("Response", (), {"returncode": rc})()
+        return type("Response", (), {"returncode": rc, "stdout": b"ActiveState=active\nResult=success\nExecMainStatus=0\n"})()
 
 
 class ClientRuntimeTests(unittest.TestCase):

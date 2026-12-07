@@ -82,6 +82,29 @@ def _port_ready(port: int = PORT) -> bool:
         return False
 
 
+def _service_result(runner) -> dict:
+    """Allowlisted systemd machine data only; never expose Core stderr or config."""
+    try:
+        cmd = runner(
+            "systemctl", "show", SERVICE, "--no-pager",
+            "--property=ActiveState,SubState,Result,ExecMainStatus,NRestarts",
+        )
+        if cmd.returncode:
+            return {}
+        output = getattr(cmd, "stdout", b"")
+        if isinstance(output, bytes):
+            output = output.decode("utf-8", "replace")
+        result = {}
+        for line in str(output).splitlines():
+            field, sep, value = line.partition("=")
+            if sep and field in {"ActiveState", "SubState", "Result",
+                                "ExecMainStatus", "NRestarts"}:
+                result[field] = value[:48]
+        return result
+    except (OSError, ValueError, ClientError):
+        return {}
+
+
 class TestClient:
     """Single real Hiddify proxy endpoint managed by systemd."""
 
@@ -105,8 +128,14 @@ class TestClient:
             active = _service_active(self.runner)
         except ClientError:
             active = False
+        health = _service_result(self.runner)
+        service_state = health.get("ActiveState", "")
         state = "connected" if active and self.probe(PORT) else (
-            "starting" if active else "stopped"
+            "starting" if active else
+            "error" if service_state == "failed" or (
+                health.get("Result") not in ("", "success")
+                and health.get("ExecMainStatus") not in (None, "", "0")
+            ) else "stopped"
         )
         metadata = {}
         if self.marker.is_file() and not self.marker.is_symlink():
@@ -123,6 +152,9 @@ class TestClient:
         return {"mode": "local-proxy-test", "state": state,
                 "proxy_host": "127.0.0.1", "proxy_port": PORT,
                 "installed": self._installed(),
+                "service_state": service_state or None,
+                "service_result": health.get("Result") or None,
+                "service_exit_code": health.get("ExecMainStatus") if state == "error" else None,
                 "pbr_enabled": False, "native_vpn_profile_enabled": False,
                 **metadata}
 
@@ -187,19 +219,34 @@ class TestClient:
             payload, metadata = self._config_for(alias, endpoint_id)
             atomic_write(self.config, payload)
             atomic_write(self.marker, (json.dumps(metadata, ensure_ascii=False) + "\n").encode())
+            # systemd remembers the previous failure even if we disable auto
+            # restart; clearing that state is needed before starting again.
+            self.runner("systemctl", "reset-failed", SERVICE)
             result = self.runner("systemctl", "start", SERVICE, timeout=30)
             if result.returncode != 0:
-                raise ClientError("Hiddify Core failed to start; no UniFi routing was changed")
+                health = _service_result(self.runner)
+                raise ClientError(
+                    "Hiddify Core start failed (systemd result: "
+                    + (health.get("Result") or "unavailable")
+                    + ", exit: " + (health.get("ExecMainStatus") or "unknown") + ")"
+                )
             for _ in range(24):
                 if not _service_active(self.runner):
-                    raise ClientError("Hiddify Core exited during startup")
+                    health = _service_result(self.runner)
+                    self.runner("systemctl", "stop", SERVICE, timeout=20)
+                    raise ClientError(
+                        "Hiddify Core exited before the local proxy opened "
+                        "(result: " + (health.get("Result") or "unknown")
+                        + ", exit: " + (health.get("ExecMainStatus") or "unknown") + ")"
+                    )
                 if self.probe(PORT):
                     return self.status()
                 time.sleep(0.25)
-            # If Core starts but fails to bind its proxy, do not leave a
-            # half-started service on the gateway.
             self.runner("systemctl", "stop", SERVICE, timeout=20)
-            raise ClientError("Hiddify Core did not open the local proxy port")
+            raise ClientError(
+                "Core was started but did not listen on 127.0.0.1:53180. "
+                "Check systemctl show hiddify-unifi-client.service."
+            )
 
     def stop(self) -> dict:
         with _lock(self.root):

@@ -80,9 +80,9 @@
     selectValue("subscription-refresh-alias",items,"Select a saved subscription");
     displayClient(s.client||{state:"stopped",installed:false});
   }
-  async function load(){
+  async function load({clearError=false}={}){
     $("refresh").disabled=true;
-    error("");
+    if(clearError)error("");
     try{
       const response=await fetch(API+"state",{method:"GET",credentials:"same-origin",cache:"no-store"});
       if(!response.ok)throw Error(response.status===403?"UniFi administrator access required.":"Unable to read Hiddify client status");
@@ -111,7 +111,7 @@
     $("client-connect").disabled=true;$("client-disconnect").disabled=true;
     $("client-test").disabled=true;
     try{await fn()}catch(exc){error(exc.message)}
-    finally{busy=false;await load()}
+    finally{busy=false;await load({clearError:false})}
   }
   async function endpoints(){
     const alias=$("client-subscription").value;
@@ -185,7 +185,7 @@
     });
   }
   document.querySelectorAll("[data-tab]").forEach(b=>b.addEventListener("click",()=>tab(b.dataset.tab)));
-  $("refresh").addEventListener("click",load);
+  $("refresh").addEventListener("click",()=>load({clearError:true}));
   $("subscription-form").addEventListener("submit",addSubscription);
   $("subscription-refresh-form").addEventListener("submit",refreshSubscription);
   $("client-subscription").addEventListener("change",endpoints);
