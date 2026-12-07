@@ -17,3 +17,21 @@ footer{padding:18px 28px;border-top:1px solid #eef0f4;color:#9aa3ae;font-size:11
 @media(max-width:850px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.split{grid-template-columns:1fr}}
 @media(max-width:550px){.topbar{padding:0 16px}.layout{padding:0 16px 26px}.brand small,.pill{display:none}.tabs{gap:15px}.metrics{gap:8px}.metric{padding:12px}}
 @media(prefers-color-scheme:dark){:root{color:#dfe6ef;background:#121923}.shell,.metric,.panel{background:#192230}.topbar,.tabs,.panel,.metric,footer{border-color:#344252}.notice{background:#203449;border-color:#2e5576;color:#c5d5e7}.metric label,.facts dt,.section-head p,.muted,.footnote{color:#a1aec0}th{background:#202b39;border-color:#344252;color:#b1bfcd}td{border-color:#303d4e}.tab{color:#afbbca}.tab.active,.tab:hover{color:#78baff;border-bottom-color:#78baff}#plan-form input,#plan-form select,.button.secondary{background:#1b2b3b;border-color:#455465;color:#dfe8f3}.alert{background:#3a2529;border-color:#663941;color:#ffb5be}}
+
+
+/* Functional test-client controls */
+.subscription-tools{margin-top:18px}
+#subscription-form,#subscription-refresh-form,#client-connect-form{display:grid;gap:8px}
+#subscription-form label,#subscription-refresh-form label,#client-connect-form label{font-size:12px;font-weight:550;margin-top:8px}
+#subscription-form input,#subscription-refresh-form select,#client-connect-form select{
+ min-height:36px;width:100%;padding:7px 10px;border:1px solid #dbe1e9;
+ border-radius:5px;color:inherit;background:transparent
+}
+.client-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:13px}
+.client-result{padding:10px 12px;border:1px solid #d7e5ef;border-radius:6px;color:#3672a3;
+ font-size:12px;background:rgba(50,118,180,.05);margin-top:20px;overflow-wrap:anywhere}
+#client-subscription:disabled,#client-endpoint:disabled{opacity:.55}
+@media(prefers-color-scheme:dark){
+ #subscription-form input,#subscription-refresh-form select,#client-connect-form select{border-color:#455465;background:#1b2b3b;color:#dfe8f3}
+ .client-result{border-color:#37618a;color:#a8cdf3}
+}
