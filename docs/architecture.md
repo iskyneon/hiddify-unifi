@@ -5,8 +5,8 @@ Status: pre-alpha, tested on Linux CI only; **not validated on UDM Pro**.
 ## Intended dataplane
 
 LAN → native UniFi PBR → native WireGuard client to 127.0.0.1:53001–53004
-→ kernel WireGuard bridge in \`hidunifi\` namespace → \`iif\` ingress rule
-→ Hiddify Core TUN \`hidt1\`–\`hidt4\` → selected remote proxy → dedicated
+→ kernel WireGuard bridge in `hidunifi` namespace → `iif` ingress rule
+→ Hiddify Core TUN `hidt1`–`hidt4` → selected remote proxy → dedicated
 namespace egress → host WAN.
 
 The native UniFi VPN profile is not yet created by this project. The bridge
@@ -14,7 +14,7 @@ and selected-proxy configuration are only staged privately.
 
 ## Isolation and policy lookup
 
-Hiddify uses independent namespace \`hidunifi\`, not Amnezia UniFi's \`awgm\`.
+Hiddify uses independent namespace `hidunifi`, not Amnezia UniFi's `awgm`.
 Each native WG client slot uses:
 
 | Slot | Native UDP peer | Ingress | TUN | IPv4 guard table | Guard priority |
@@ -30,8 +30,8 @@ source-interface-based rules. Future Hiddify TUN routes can only supersede
 a blackhole with a lower metric while the engine is ready. TUN teardown must
 leave the fallback in place. This activation is not yet implemented.
 
-Hiddify Core TUN configurations set \`auto_route: false\` and
-\`auto_redirect: false\`. Running upstream Router Mode in the *host*
+Hiddify Core TUN configurations set `auto_route: false` and
+`auto_redirect: false`. Running upstream Router Mode in the *host*
 network namespace is prohibited here: it can conflict with UniFi nftables,
 firewall and routing policies.
 
@@ -51,7 +51,7 @@ No production installer is published until these are verified.
 
 ## Control plane
 
-Persistent directory: \`/data/hiddify-native/\`. Subscriptions and active
+Persistent directory: `/data/hiddify-native/`. Subscriptions and active
 interfaces are distinct; a subscription may list many servers while only
 a limited number of native UniFi VPN slots can be active. A failed refresh
 keeps the previous saved subscription. Configurations, URLs and private keys
