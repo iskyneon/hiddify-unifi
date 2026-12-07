@@ -21,9 +21,11 @@ used to verify the one-command test installation.
 ## Install functional client + web UI in one command (experimental)
 
 The one-command bootstrap is [install.sh](install.sh).
-It installs the **Hiddify Core v6.0.0 compiled from source by our GitHub Actions**
-([owned, SHA-256 pinned ARM64 Release](https://github.com/iskyneon/hiddify-unifi/releases/tag/core-v6.0.0-arm64-b1)),
-a hardened
+Like `amnezia-unifi`, our ARM64 binary is committed to
+[src/bin/hiddify-core](src/bin/hiddify-core), and the complete product
+is published as **[Hiddify UniFi v0.1.0-alpha.1](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.1)**.
+The installer downloads one verified `.run` containing the precompiled Core,
+Python backend, HTML/CSS/JS panel and systemd services. It installs a hardened
 systemd service and the authenticated UniFi companion web panel. The client
 has a loopback-only SOCKS5/HTTP listener and does not change WAN, native UniFi
 VPN Client, PBR, or existing AmneziaWG objects. Hardware compatibility is
@@ -61,11 +63,11 @@ curl --socks5-hostname 127.0.0.1:53180 -sS -o /dev/null -w '%{http_code}\n' http
 Expected result: `204`.
 
 If an older experimental client is **already installed**, disconnect from
-the web UI first and update just the Core binary to our own source-built
-Release (no reinstall, subscriptions and AmneziaWG preserved):
+the web UI first and update the **entire product together** from one
+release (Core, backend and HTML/JS; subscriptions and AmneziaWG preserved):
 
 ```bash
-bash /tmp/hiddify-install.sh --upgrade-core
+bash /tmp/hiddify-install.sh --upgrade-test
 ```
 
 Check status:
@@ -121,7 +123,7 @@ Actual protocol and hardware support must be verified; this is a roadmap.
 | Authenticated UniFi companion panel | **Implemented and CI-tested; on-device pending** |
 | LAN-specific VPN/PBR preview endpoint | **Implemented without gateway mutation** |
 | AWG-safe nginx route composition and rollback | **Implemented and tested; on-device pending** |
-| One-command test client + web UI installer | **Implemented and ARM64 preflight tested; on-device pending** |
+| One-command complete test client + web UI .run release | **GitHub Actions build and bundled upgrade cycle tested; UDM Pro upgrade pending** |
 | Native Settings → VPN menu entry | Not installed; requires AWG-compatible compositor |
 | Production gateway egress and PBR activation | Not implemented |
 | Production installer / release | Not implemented |

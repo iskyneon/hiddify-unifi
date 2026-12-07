@@ -19,26 +19,27 @@
 
 ## Binary artifacts
 
-The binary should be published to the **Releases of our own repository**
-(never fetched from upstream by the installed client). The release contains:
+The ARM64 binary now lives in **`src/bin/hiddify-core` in Git**, and
+**one complete application release** is published as
+[Hiddify UniFi v0.1.0-alpha.1](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.1).
+The product release contains:
 
-- `hiddify-unifi-core-v6.0.0-linux-arm64.tar.gz`
-- `SHA256SUMS`
-- Inside the archive: executable, license, source SHA / build provenance,
-  and checksum of the executable.
+- `hiddify-unifi-v0.1.0-alpha.1.run` — the complete self-extracting product
+- `hiddify-unifi-v0.1.0-alpha.1.sha256`
+- `versions.json`
+- Inside the `.run`: Core binary, license, Python backend, frontend and
+  systemd units. The Core digest is verified against `src/bin/versions.json`.
 
-GitHub Actions also retains the build as a temporary artifact.
-Release assets are preferable to committing large binaries directly to Git.
-The release workflow refuses to replace an already published build tag.
+GitHub Actions compiles the pinned upstream source, commits its binary and
+manifest under `src/bin`, tests the full standalone installer in an ARM64
+UniFi mock and publishes a complete product `.run`.
+The release workflow refuses to replace an already published version tag.
 
-Build `core-v6.0.0-arm64-b1` was compiled, tested and published:
-https://github.com/iskyneon/hiddify-unifi/releases/tag/core-v6.0.0-arm64-b1
-
-The release archive checksum is committed to
-`src/bin/versions.json`:
-`ec9ee7e7e480f7f07a2a3899f8893527d481aceba996f232b151b4f8653da200`.
-The installer verifies the committed SHA-256, release SHA256SUMS,
-internal executable SHA256SUMS and exact source commit before installation.
+The v0.1.0-alpha.1 product release is the installable distribution.
+The former `core-v6.0.0-arm64-b1` release is historical build evidence,
+not a separate runtime download. The installer verifies the product .run
+checksum, and embedded Core identity is checked against the Git-committed
+`src/bin/versions.json` before installation.
 
 ## UniFi device policy
 

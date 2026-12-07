@@ -1,103 +1,48 @@
-#!/usr/bin/env bash
-# Hiddify UniFi: one-command READ-ONLY preview installer.
-# Never installs a production VPN, changes PBR or modifies vendor JS.
-# Public source: https://github.com/iskyneon/hiddify-unifi
-set -Eeuo pipefail
+#!/bin/sh
+# Hiddify UniFi: one-command installer of one complete product release.
+# Same distribution model as iskyneon/amnezia-unifi:
+# GitHub compiles ARM64 -> src/bin -> one checked product .run.
+# No compilation, Go toolchain or source checkout on the gateway.
+set -eu
 umask 077
-
-REPO="iskyneon/hiddify-unifi"
-BRANCH="main"
-MODE="${1:---install-test}"
-
-usage() {
-    cat <<'HELP'
-Hiddify UniFi - functional test client and web UI
-Usage:
-  bash install.sh                        Install functional test client + web UI
-  bash install.sh --install-test         Functional Core + web UI, no gateway PBR
-  bash install.sh --remove-test          Remove test client + UI, keep subscriptions
-  bash install.sh --upgrade-core         Replace only stopped Core with our source-built Release
-  bash install.sh --install-readonly     Old read-only preview only
-  bash install.sh --check                Run tests without installation
-  bash install.sh --status               Inspect installed preview
-  bash install.sh --remove-readonly      Remove preview, preserving data
-
-Test client connects through localhost SOCKS5. Native LAN PBR is not enabled.
-HELP
-}
-if [[ "$#" -gt 1 ]]; then
-    usage >&2
-    exit 2
-fi
+VERSION='0.1.0-alpha.1'
+BASE="https://github.com/iskyneon/hiddify-unifi/releases/download/v$VERSION"
+FILE="hiddify-unifi-v$VERSION.run"
+CHECKSUM="hiddify-unifi-v$VERSION.sha256"
+MODE='--install-test'
+if [ "$#" -gt 0 ]; then MODE="$1"; fi
+if [ "$#" -gt 1 ]; then echo "Usage: sh install.sh [--install-test|--upgrade-test|--check|--status|--remove-test]" >&2; exit 2; fi
 case "$MODE" in
-    --install-test|--remove-test|--upgrade-core|--install-readonly|--check|--status|--remove-readonly) ;;
-    -h|--help) usage; exit 0 ;;
-    *) usage >&2; exit 2 ;;
+  --install-test|--upgrade-test|--check|--status|--remove-test) ;;
+  --upgrade-core) MODE='--upgrade-test' ;;
+  -h|--help)
+    printf 'Hiddify UniFi v%s\n' "$VERSION"
+    printf 'Modes: --install-test --upgrade-test --check --status --remove-test\n'
+    printf 'This test release does not enable native LAN PBR.\n'
+    exit 0 ;;
+  *) echo "Unsupported Hiddify UniFi operation: $MODE" >&2; exit 2 ;;
 esac
-if [[ "$MODE" == --install-readonly || "$MODE" == --remove-readonly ||
-      "$MODE" == --install-test || "$MODE" == --remove-test || "$MODE" == --upgrade-core ]]; then
-    if [[ "$(id -u)" != 0 ]]; then
-        echo "This operation must run as root on the UniFi gateway." >&2
-        exit 1
-    fi
-fi
-
-for bin in curl tar mktemp bash; do
-    command -v "$bin" >/dev/null || {
-        echo "Required tool missing: $bin" >&2
-        exit 1
-    }
+for tool in curl sha256sum mktemp sh; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "Missing required tool: $tool" >&2; exit 1; }
 done
-
-WORK="$(mktemp -d /tmp/hiddify-unifi-bootstrap.XXXXXX)"
-cleanup() { rm -rf -- "$WORK"; }
-trap cleanup EXIT
-mkdir -p "$WORK/source"
-
-# GitHub serves a repository snapshot over TLS. Archive extraction happens
-# inside a private temporary directory, never in the current directory.
-# A moving 'main' is intentional for the development preview; published
-# releases will use a pinned version and checksum.
-echo "Hiddify UniFi: fetching public $REPO ($BRANCH)"
-curl --fail --silent --show-error --location \
-    --retry 2 --connect-timeout 12 --max-time 120 \
-    "https://codeload.github.com/$REPO/tar.gz/refs/heads/$BRANCH" \
-    --output "$WORK/repo.tar.gz"
-
-tar -tzf "$WORK/repo.tar.gz" >/dev/null || {
-    echo "GitHub source archive is corrupt" >&2; exit 1;
-}
-tar -xzf "$WORK/repo.tar.gz" -C "$WORK/source" --strip-components=1
-
-# Strictly require the expected source tree and locally owned installer.
-for path in \
-    deploy/preview.sh \
-    deploy/test-client.sh \
-    deploy/upgrade-core.sh \
-    deploy/hiddify-unifi-nginx.conf \
-    deploy/hiddify-unifi-panel.service \
-    src/hiddify_unifi/web_panel.py \
-    src/hiddify_unifi/panel_routes.py \
-    web/index.html \
-    web/app.js \
-    web/styles.css; do
-    if [[ ! -f "$WORK/source/$path" || -L "$WORK/source/$path" ]]; then
-        echo "Downloaded source has missing or unsafe file: $path" >&2
-        exit 1
-    fi
-done
-
-printf 'Mode: %s\n' "$MODE"
-# The source installer validates UniFi host prerequisites before touching
-# nginx or systemd, and leaves AmneziaWG and native VPN/PBR objects alone.
-if [[ "$MODE" == --install-test ]]; then
-    bash "$WORK/source/deploy/test-client.sh" --install
-elif [[ "$MODE" == --remove-test ]]; then
-    bash "$WORK/source/deploy/test-client.sh" --remove
-elif [[ "$MODE" == --upgrade-core ]]; then
-    bash "$WORK/source/deploy/upgrade-core.sh"
-elif [[ "$MODE" == --status ]]; then
-    bash "$WORK/source/deploy/test-client.sh" --status
-else
-    bash "$WORK/source/deploy/preview.sh" "$MODE"
+if [ "$MODE" = '--install-test' ] || [ "$MODE" = '--upgrade-test' ] || [ "$MODE" = '--remove-test' ]; then
+  [ "$(id -u)" = 0 ] || { echo "Run the installer as root on the UniFi gateway" >&2; exit 1; }
 fi
+printf '\n  Hiddify Client for UniFi · v%s\n' "$VERSION"
+printf '  Distribution: iskyneon/hiddify-unifi\n'
+printf '  Product package: one .run with ARM64 binary and web UI\n\n'
+WORK="$(mktemp -d /tmp/hiddify-unifi-download.XXXXXX)"
+cleanup() { rm -rf "$WORK"; }
+trap cleanup 0
+trap 'exit 130' 2
+trap 'exit 143' 15
+curl -fsSL --retry 2 --connect-timeout 15 --max-time 240 \
+  "$BASE/$FILE" -o "$WORK/$FILE"
+curl -fsSL --retry 2 --connect-timeout 15 --max-time 60 \
+  "$BASE/$CHECKSUM" -o "$WORK/$CHECKSUM"
+(
+  cd "$WORK"
+  sha256sum -c "$CHECKSUM" >/dev/null
+) || { echo "Hiddify product SHA-256 verification failed" >&2; exit 1; }
+echo "  ✓ Downloaded and verified complete product package"
+sh "$WORK/$FILE" "$MODE"

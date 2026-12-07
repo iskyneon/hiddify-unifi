@@ -1,10 +1,10 @@
 # Functional test client + web UI (UDM Pro, experimental)
 
 This is the **first installable client**, not the previous monitoring-only panel.
-It downloads our own GitHub Actions ARM64 build of Hiddify Core v6.0.0
-([release](https://github.com/iskyneon/hiddify-unifi/releases/tag/core-v6.0.0-arm64-b1)),
-validates its pinned archive SHA-256, internal executable checksum and build
-provenance, then installs an isolated
+It downloads our **complete application release**
+([Hiddify UniFi v0.1.0-alpha.1](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.1)),
+with the precompiled Core in `src/bin`, validates the .run SHA-256 and embedded
+Core binary provenance, then installs an isolated
 systemd service and adds a local web panel behind UniFi's authenticated nginx
 proxy. Core starts only after clicking Connect.
 
@@ -27,7 +27,7 @@ curl -fsSL "https://raw.githubusercontent.com/iskyneon/hiddify-unifi/main/instal
 
 The installer must show:
 - Read-only compatibility checks and Python/JS tests passed
-- Hiddify Core v6.0.0 **compiled in iskyneon/hiddify-unifi Actions**, with SHA-256 verified
+- Full product .run and Hiddify Core v6.0.0 **compiled in iskyneon/hiddify-unifi Actions**, with SHA-256 verified
 - Core version check passed on this device
 - Hiddify web panel installed; native VPN/PBR untouched
 
@@ -86,13 +86,14 @@ If Hiddify was installed before the GitHub source-built release became
 available, first click **Disconnect** in the panel. Then from root run:
 
 ```bash
-bash /tmp/hiddify-install.sh --upgrade-core
+bash /tmp/hiddify-install.sh --upgrade-test
 ```
 
-This checks existing binary ownership, exact release SHA-256, internal checksum
-and source provenance, replaces only the stopped Core with atomic rollback on
-error and leaves the web panel, subscriptions, UniFi routing and AmneziaWG
-intact. The systemd service remains stopped afterward.
+This validates the product archive and precompiled Core checksums, then upgrades
+Core **and** the Python control plane and HTML/CSS/JS assets as one operation.
+The existing Hiddify subscription data, UniFi routing and AmneziaWG remain
+intact; the upgrade creates backups of owned files and restores them on error.
+The Core service remains stopped afterward.
 
 ## 6. Status / removal
 
