@@ -1,4 +1,4 @@
-name: Publish verified Hiddify Beta one-command installer
+name: Publish Hiddify one-command release installer
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
       - .github/workflows/publish-managed-installer.yml
       - install.sh
       - scripts/test_public_managed_installer.sh
-      - docs/releases/v0.3.1b.md
+      - docs/releases/v0.3.3.md
   workflow_dispatch:
 
 permissions:
@@ -15,21 +15,21 @@ permissions:
   actions: read
 
 concurrency:
-  group: publish-hiddify-beta-0-3-1b
+  group: publish-hiddify-release-0-3-3
   cancel-in-progress: false
 
 env:
-  PRODUCT_TAG: v0.3.1b
-  SOURCE_SHA: 45ac5561514dc596b256770c85e75ff4f086a61e
-  SOURCE_RUN: "47897603114"
-  SOURCE_ARTIFACT: "16095332083"
-  ARTIFACT_SHA256: 52b7b27e412a5cf91df3e2c179547f2f8cef69ed6205b19680aa3004ceca5bf5
-  BUNDLE: hiddify-unifi-v0.3.1b.run
-  CHECKSUM: hiddify-unifi-v0.3.1b.sha256
+  PRODUCT_TAG: v0.3.3
+  SOURCE_SHA: 934ff3d067b36b910a8ac48f7bb3f149fc8d4f9b
+  SOURCE_RUN: "47908342490"
+  SOURCE_ARTIFACT: "16098083703"
+  ARTIFACT_SHA256: 90576e93bcbc4554bce81a3500e8da2b60cc844683802e42c668310626110dc5
+  BUNDLE: hiddify-unifi-v0.3.3.run
+  CHECKSUM: hiddify-unifi-v0.3.3.sha256
 
 jobs:
   publish:
-    name: Promote the exact verified installer to a public prerelease
+    name: Publish the exact verified release installer
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -100,7 +100,7 @@ jobs:
             gh release create "$PRODUCT_TAG" "dist/$BUNDLE" "dist/$CHECKSUM" install.sh \
               --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
               --title "Hiddify UniFi $PRODUCT_TAG" \
-              --notes-file "docs/releases/$PRODUCT_TAG.md" --prerelease --latest=false
+              --notes-file "docs/releases/$PRODUCT_TAG.md" --latest
           fi
 
   public-install:

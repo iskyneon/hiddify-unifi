@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hiddify-unifi"
-version = "0.3.2b"
+version = "0.3.3"
 description = "Isolated Hiddify client control plane for UniFi gateways"
 requires-python = ">=3.10"
 dependencies = []

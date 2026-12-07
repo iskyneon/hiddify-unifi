@@ -52,6 +52,10 @@ async function harness(state){
     reviewText(){return text(nodes(tree).find(node=>node.props["aria-label"]==="Review policy changes"))},
     resultRows(){return nodes(tree).filter(node=>node.props["data-result"]).map(node=>({id:node.props["data-result"],text:text(node)}))},
     historyStates(){return nodes(tree).filter(node=>node.props["data-health-state"]).map(node=>node.props["data-health-state"])},
+    latencyChart(slot){
+      const card=nodes(tree).find(node=>node.props["data-connection"]===slot),chart=nodes(card).find(node=>node.props["data-latency"]);
+      assert.ok(chart,"latency chart "+slot);return {text:text(chart),points:nodes(chart).filter(node=>node.props["data-latency-timestamp"]!=null).map(node=>({timestamp:node.props["data-latency-timestamp"],value:node.props["data-latency-value"],x:node.props.cx,y:node.props.cy})),lines:nodes(chart).filter(node=>node.props["data-latency-line"]!=null).map(node=>node.props.points)};
+    },
     async poll(){clock.tick();await settle()},
     async unmount(){if(!alive)return;alive=false;for(const hook of hooks)hook?.cleanup?.();await microtasks()},
   };

@@ -155,6 +155,35 @@ class CandidateTests(unittest.TestCase):
         with self.assertRaises(CandidateError):
             scanner.scan("main", [self.entries[0]["id"]] * 2)
 
+    def test_multiprotocol_scan_checks_each_supported_candidate_using_its_own_proxy(self):
+        parsed = json.loads((Path(__file__).parent / "fixtures/multiprotocol_subscription.json").read_bytes())
+        payload = json.dumps(parsed).encode()
+        store = SubscriptionStore(self.root, fetcher=lambda _: payload,
+                                  parser=lambda _: endpoints_from_config(parsed))
+        store.add("mixed", "https://subscription.example/mixed-private-token")
+        checked = []
+        def probe(config, entry, settings, samples, deadline, cancelled, progress):
+            rendered = json.loads(render_proxy(config, entry["id"], 56001)["config"])
+            self.assertEqual(rendered["outbounds"][0]["type"], entry["protocol"])
+            self.assertNotIn("endpoints", rendered)
+            self.assertNotIn("direct", [item["type"] for item in rendered["outbounds"]])
+            checked.append(entry["name"])
+            return success(10)
+        scanner = CandidateScanner(self.root, settings_loader=lambda _: dict(SETTINGS),
+                                   parser=lambda *_: parsed, probe=probe)
+        result = scanner.scan("mixed")
+        self.assertEqual(len(checked), 15)
+        self.assertEqual(len(result["ranked"]), len(checked))
+        self.assertEqual({row["protocol"] for row in result["ranked"]}, {
+            "vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2",
+            "tuic", "mieru", "http", "socks", "ssh", "anytls", "snell"})
+        unsupported = [entry["id"] for entry in endpoints_from_config(parsed)
+                       if not candidate_metadata(entry)["compatible"]]
+        skipped = scanner.scan("mixed", unsupported)
+        self.assertFalse(skipped["ranked"])
+        self.assertEqual(len(checked), 15)
+        self.assertTrue(all(row["error_code"] == "unsupported-protocol" for row in skipped["results"]))
+
     def test_crash_cleanup_respects_live_permits_and_foreign_directories(self):
         scanner = self.scanner(lambda *_: success(10))
         scanner._storage()

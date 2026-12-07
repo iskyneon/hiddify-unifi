@@ -23,7 +23,8 @@ function sampleState(){
     policy_routes:[policyRoute({_id:"guest",description:"Guest network",network_id:"native-1"})],
     policy_networks:[{_id:"native-1",name:"Home VPN",enabled:true,purpose:"vpn-client"},{_id:"other-vpn",name:"Other VPN",enabled:true,purpose:"vpn-client"}],
     test_events:[{id:"e2",timestamp:now-120,name:"Home VPN",kind:"online",message:"Native connection verified online."},{id:"e1",timestamp:now-900,name:"Home VPN",kind:"failover",message:"Switched to a healthy candidate after repeated failures."}],
-    test_history:{start,end:now,updated:now,connections:[{connection_id:id,slot:1,name:"Home VPN",availability:20.5/21.5*100,observed_seconds:22*hour,segments:[
+    test_history:{start,end:now,updated:now,connections:[{connection_id:id,slot:1,name:"Home VPN",availability:20.5/21.5*100,observed_seconds:22*hour,
+      latency:{start:now-300,end:now,gap_seconds:28,points:[48,45,52,50,null,60,58,55,57,50,46,44,45,49,43,42,44,46,48,47,49,48,51,45,48,47,46,50,49,48].map((latency_ms,index)=>({timestamp:now-290+index*10,latency_ms}))},segments:[
       {start,end:start+2*hour,state:"unknown"},{start:start+2*hour,end:start+20*hour,state:"online"},{start:start+20*hour,end:start+22*hour,state:"failover"},{start:start+22*hour,end:start+23*hour,state:"offline"},{start:start+23*hour,end:start+23.5*hour,state:"disabled"},{start:start+23.5*hour,end:now,state:"online"},
     ]}]}});
 }
@@ -56,13 +57,19 @@ async function exercise(browser,kind){
   await page.goto(origin+goto);
   await page.getByRole("heading",{name:"Home VPN",exact:true}).waitFor();
   await page.waitForFunction(()=>document.querySelectorAll("[data-health-state]").length>0);
+  await page.waitForFunction(()=>document.querySelectorAll("[data-latency-timestamp]").length>0);
+  assert.deepEqual(await page.locator("[data-latency-timestamp]").evaluateAll(points=>points.map(point=>({timestamp:Number(point.dataset.latencyTimestamp),latency_ms:Number(point.dataset.latencyValue)}))),api.history.connections[0].latency.points.filter(point=>point.latency_ms!==null),"The live chart must use the saved API measurements");
+  assert.equal(await page.locator("[data-latency-timestamp]").first().evaluate(point=>point.namespaceURI),"http://www.w3.org/2000/svg");
+  assert.equal(await page.getByText("Beta",{exact:true}).count(),0);
   assert.equal(await page.getByRole("button",{name:"Refresh",exact:true}).count(),0);
   await page.getByRole("button",{name:"24 h",exact:true}).click();
   await page.waitForFunction(()=>[...document.querySelectorAll("button")].some(button=>button.textContent==="24 h"&&button.getAttribute("aria-pressed")==="true"));
   await page.screenshot({path:path.join(output,kind+"-connections-desktop.png"),fullPage:true});
   api.history={...api.history,start:now-hour,connections:api.history.connections.map(row=>({...row,availability:100,observed_seconds:hour,segments:row.segments.filter(segment=>segment.end>now-hour).map(segment=>({...segment,start:Math.max(segment.start,now-hour)}))}))};
+  Object.assign(api.history.connections[0].latency,{start:now-295,end:now+5});api.history.connections[0].latency.points.push({timestamp:now+5,latency_ms:37});
   await page.getByRole("button",{name:"1 h",exact:true}).click();
   await page.waitForFunction(()=>[...document.querySelectorAll("button")].some(button=>button.textContent==="1 h"&&button.getAttribute("aria-pressed")==="true"));
+  await page.waitForFunction(stamp=>document.querySelector('[data-latency-timestamp="'+stamp+'"]'),now+5);
   await page.getByRole("button",{name:"Settings",exact:true}).click();
   await page.getByLabel("Health check URL",{exact:true}).waitFor();
   await page.waitForFunction(()=>document.querySelector('input[type="url"]')?.value.includes("cdn-cgi"));
@@ -127,7 +134,7 @@ async function exercise(browser,kind){
   assert.equal(api.calls.filter(call=>call.path==="connections/update").length,1,"A slow selection must not cause a repeated mutation");
   assert.deepEqual(errors,[],"Browser errors");
   assert.equal(api.calls.filter(call=>call.method==="PUT").length,0,"Review must not write policy rules");
-  await context.close();console.log("PASS "+kind+": exact assets rendered, settings/events/history/diagnostics/policies exercised, desktop/mobile screenshots captured; blocked selection keeps navigation and reads active, then cancels");
+  await context.close();console.log("PASS "+kind+": exact assets rendered, saved latency history updates, settings/events/history/diagnostics/policies exercised, desktop/mobile screenshots captured; blocked selection keeps navigation and reads active, then cancels");
 }
 (async()=>{
   fs.mkdirSync(output,{recursive:true});

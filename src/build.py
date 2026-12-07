@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tarfile
 
-VERSION = "0.3.2b"
+VERSION = "0.3.3"
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "dist"
 BINARY = ROOT / "src/bin/hiddify-core"

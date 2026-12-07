@@ -29,6 +29,7 @@ IDENTITY_FIELDS = frozenset({
 WG_TAG = "native-wireguard"
 HEALTH_TAG = "local-health"
 PROXY_TAG = "selected-proxy"
+SHADOWTLS_TAG = "selected-shadowtls"
 DNS_TAG = "system-dns"
 KERNEL_BIND_ADDRESSES = {"inet4_bind_address": "0.0.0.0", "inet6_bind_address": "::"}
 
@@ -96,23 +97,27 @@ def render_proxy(parsed: object, endpoint_id: str, health_port: int) -> dict:
             or not re.fullmatch(r"[a-f0-9]{16}", endpoint_id)):
         raise EndpointError("Invalid proxy probe identity or local port")
     try:
-        selected = render_core_config(parsed, endpoint_id, 1)["outbounds"][0]
+        outbounds = render_core_config(parsed, endpoint_id, 1)["outbounds"]
     except EngineConfigError as exc:
         raise EndpointError(str(exc)) from exc
+    selected = outbounds[0]
     name, protocol = selected["tag"], selected["type"]
     selected["tag"] = PROXY_TAG
-    if selected.get("network_strategy") is not None or selected.get("network_type"):
-        raise EndpointError("Managed connections do not support per-proxy network selection")
-    selected.update(KERNEL_BIND_ADDRESSES)
+    if len(outbounds) == 2:
+        selected["detour"] = SHADOWTLS_TAG
+        outbounds[1]["tag"] = SHADOWTLS_TAG
+    for outbound in outbounds:
+        outbound.update(KERNEL_BIND_ADDRESSES)
     transport = selected.get("transport")
-    transport_name = transport.get("type", "tcp") if isinstance(transport, dict) else "tcp"
+    transport_name = ("shadowtls" if len(outbounds) == 2 else
+                      transport.get("type", "tcp") if isinstance(transport, dict) else "tcp")
     if not isinstance(transport_name, str) or not re.fullmatch(r"[a-zA-Z0-9]{1,24}", transport_name):
         transport_name = "other"
     config = {
         "log": {"level": "warn", "timestamp": True},
         "inbounds": [{"type": "mixed", "tag": HEALTH_TAG,
                       "listen": "127.0.0.1", "listen_port": health_port}],
-        "outbounds": [selected],
+        "outbounds": outbounds,
         "dns": {"servers": [{"type": "local", "tag": DNS_TAG,
                               **KERNEL_BIND_ADDRESSES}], "final": DNS_TAG},
         "route": {
@@ -202,25 +207,29 @@ def migrate_managed_config(payload: bytes, slot: int, identity: dict) -> bytes:
         actual = json.loads(payload.decode("utf-8"), object_pairs_hook=unique_object,
                             parse_constant=invalid_constant)
         if (not isinstance(actual, dict) or not isinstance(actual.get("outbounds"), list)
-                or len(actual["outbounds"]) != 1
+                or len(actual["outbounds"]) not in (1, 2)
                 or not isinstance(actual["outbounds"][0], dict)
                 or actual["outbounds"][0].get("tag") != PROXY_TAG):
             raise ValueError()
-        selected = copy.deepcopy(actual["outbounds"][0])
-        for field, value in KERNEL_BIND_ADDRESSES.items():
-            if field in selected:
-                if selected[field] != value:
-                    raise ValueError()
-                del selected[field]
-        parsed = {"outbounds": [selected]}
+        outbounds = copy.deepcopy(actual["outbounds"])
+        for selected in outbounds:
+            if not isinstance(selected, dict):
+                raise ValueError()
+            for field, value in KERNEL_BIND_ADDRESSES.items():
+                if field in selected:
+                    if selected[field] != value:
+                        raise ValueError()
+                    del selected[field]
+        parsed = {"outbounds": outbounds}
         endpoint_id = endpoints_from_config(parsed)[0]["id"]
         current_payload = render(parsed, endpoint_id, slot, identity)["config"]
         legacy = json.loads(current_payload)
         del legacy["dns"]
         del legacy["route"]["default_interface"]
         del legacy["route"]["default_domain_resolver"]
-        for field in KERNEL_BIND_ADDRESSES:
-            del legacy["outbounds"][0][field]
+        for outbound in legacy["outbounds"]:
+            for field in KERNEL_BIND_ADDRESSES:
+                del outbound[field]
         # Canonical JSON comparison also distinguishes true from 1 and false
         # from 0; ordinary Python container equality would accept those changes.
         if config_bytes(actual) not in (current_payload, config_bytes(legacy)):
@@ -239,8 +248,8 @@ def prepare(root: str | Path, slot: int, alias: str, endpoint_id: str,
     Reusing the owned identity keeps the native VPN profile valid when its
     remote server changes. The manager serializes writes and enforces 0700
     directories / 0600 identity, Core, and native client configuration files.
-    Core's subscription parser is only used for source conversion: it strips
-    endpoints, so generated endpoint validation must use a real ``srun``.
+    Core's subscription parser is used for source conversion. A successful
+    parse alone does not establish remote connectivity or a native handshake.
     """
     _slot(slot)
     root = Path(root)

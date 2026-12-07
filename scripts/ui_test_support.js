@@ -13,7 +13,7 @@ function operationJob(patch={}){
   return {job_id:"c".repeat(32),request_id:"d".repeat(32),kind:"update",slot:1,connection_id:CONNECTION_ID,name:"Home VPN",state:"queued",phase:"queued",tested:0,total:2,healthy:0,cancellable:true,message:"",error_code:null,result:null,...patch};
 }
 function fixture(patch={}){
-  return {version:"0.3.2b",site:"default",mode:"native-connections",activation_supported:true,network_api_available:true,
+  return {version:"0.3.3",site:"default",mode:"native-connections",activation_supported:true,network_api_available:true,
     subscriptions:[{alias:"demo",name:"Demo",count:2,revision:"demo-1",used_by:[]},{alias:"backup",name:"Backup",count:1,revision:"backup-1",used_by:[]}],connections:[],connection_operation:null,native_ui:{state:"current"},...patch};
 }
 function memoryStorage(){
@@ -40,7 +40,7 @@ function fakeAPI(state=fixture()){
   const nativeNetworks=state.policy_networks||state.connections.filter(row=>row.network_id).map(row=>({_id:row.network_id,name:row.name,enabled:row.enabled,purpose:"vpn-client"}));
   const api={state,calls,failures,servers,routes:copy(nativeRoutes),networks:copy(nativeNetworks),nativeWriteFailures:new Map(),nativeToken:"ui-test-csrf",panelToken:"ui-test-csrf",
     events:state.test_events||[],history:state.test_history||null,diagnosticJob:state.test_diagnostic_job||null,
-    settings:{version:"0.3.2b",channel:"Beta",core_version:"test-core",revision:"settings-1",settings:{health_url:"https://1.1.1.1/cdn-cgi/trace",health_interval:10,health_timeout:8,failure_threshold:3,failover_cooldown:60,candidate_concurrency:2}},
+    settings:{version:"0.3.3",channel:"Release",core_version:"test-core",revision:"settings-1",settings:{health_url:"https://1.1.1.1/cdn-cgi/trace",health_interval:10,health_timeout:8,failure_threshold:3,failover_cooldown:60,candidate_concurrency:2}},
     completeSelection(state="completed"){
       const job=api.state.connection_operation;assert.ok(job);
       if(state==="completed"){
@@ -389,7 +389,7 @@ async function behaviorSuite(name,makeUI){
     pending.release();await ui.click("Refresh policies");assert.match(ui.policyRow("guest"),/Guest devices/);assert.equal(ui.clock.intervals.size,1);
   },policyFixture());
   await test("beta navigation removes global Refresh and exposes actual monitoring settings",async ui=>{
-    assert.equal(ui.button("Refresh"),null);await ui.click("Settings");assert.equal(ui.activeTab(),"settings");assert.match(ui.text(),/Beta/);assert.match(ui.text(),/0\.3\.2b/);assert.match(ui.text(),/test-core/);
+    assert.equal(ui.button("Refresh"),null);assert.doesNotMatch(ui.text(),/Beta/);await ui.click("Settings");assert.equal(ui.activeTab(),"settings");assert.match(ui.text(),/Release/);assert.doesNotMatch(ui.text(),/Beta/);assert.match(ui.text(),/0\.3\.3/);assert.match(ui.text(),/test-core/);
     assert.equal(ui.field("Health check URL").value,"https://1.1.1.1/cdn-cgi/trace");assert.equal(String(ui.field("Check interval (seconds)").value),"10");
     await ui.change("Check interval (seconds)","20");await ui.change("Timeout (seconds)","25");await ui.click("Save settings");
     assert.match(ui.text(),/timeout must not exceed/);assert.equal(ui.api.calls.filter(call=>call.path==="settings/update").length,0);
@@ -495,6 +495,34 @@ async function behaviorSuite(name,makeUI){
     await ui.poll();assert.deepEqual(ui.historyStates(),["online","failover","offline","disabled","unknown","online"]);assert.match(ui.text(),/75\.0%/);
     await ui.click("1 h");assert.equal(ui.api.calls.filter(call=>call.path==="history").at(-1).body.hours,1);
     ui.api.history={start:1000,end:4600,updated:4600,connections:[]};await ui.poll();assert.deepEqual(ui.historyStates(),["unknown"]);assert.doesNotMatch(ui.text(),/100\.0%|75\.0%/);
+  },fixture({connections:[connection()]}));
+  const latencyHistory=points=>({start:1000,end:1300,updated:1300,connections:[{connection_id:CONNECTION_ID,slot:1,name:"Home VPN",segments:[],availability:null,observed_seconds:0,latency:{start:1000,end:1300,gap_seconds:30,points}}]});
+  await test("latency charts use saved checks and never turn state polls into new measurements",async ui=>{
+    assert.equal(ui.latencyChart(1).points.length,0);assert.match(ui.latencyChart(1).text,/No latency measurements yet/);assert.match(ui.card(1),/77 ms/);
+    ui.api.history=latencyHistory([{timestamp:1010,latency_ms:40},{timestamp:1020,latency_ms:50}]);await ui.poll();
+    assert.deepEqual(ui.latencyChart(1).points.map(point=>[point.timestamp,point.value]),[[1010,40],[1020,50]]);
+    ui.api.state.connections[0].latency_ms=99;await ui.poll();assert.equal(ui.latencyChart(1).points.length,2);assert.match(ui.card(1),/99 ms/);
+    ui.api.history.connections[0].latency.points.push({timestamp:1030,latency_ms:60});await ui.poll();assert.equal(ui.latencyChart(1).points.length,3);
+    await ui.click("1 h");assert.equal(ui.latencyChart(1).points.length,3);assert.match(ui.latencyChart(1).text,/Last 5 minutes/);
+  },fixture({connections:[connection({enabled:true,state:"online",latency_ms:77})]}));
+  await test("latency charts break at failed checks and missing intervals without adding zero values",async ui=>{
+    ui.api.history=latencyHistory([{timestamp:1010,latency_ms:40},{timestamp:1020,latency_ms:50},{timestamp:1030,latency_ms:null},{timestamp:1040,latency_ms:20},{timestamp:1050,latency_ms:25},{timestamp:1120,latency_ms:30},{timestamp:1130,latency_ms:35},{timestamp:1130,latency_ms:999},{timestamp:1500,latency_ms:999}]);await ui.poll();
+    const chart=ui.latencyChart(1);assert.deepEqual(chart.points.map(point=>point.value),[40,50,20,25,30,35]);
+    assert.equal(chart.lines.length,3);assert.ok(chart.lines.every(line=>line.split(" ").length===2));
+    assert.ok(chart.points.every(point=>point.x>=0&&point.x<=600&&point.y>=3&&point.y<=45));
+    ui.api.history=latencyHistory([{timestamp:1200,latency_ms:null}]);await ui.poll();assert.equal(ui.latencyChart(1).points.length,0);assert.equal(ui.latencyChart(1).lines.length,0);
+  },fixture({connections:[connection()]}));
+  await test("one latency measurement stays a point and history follows connection identity across slot reuse",async ui=>{
+    ui.api.history=latencyHistory([{timestamp:1010,latency_ms:12}]);await ui.poll();assert.equal(ui.latencyChart(1).points.length,1);assert.equal(ui.latencyChart(1).lines.length,0);
+    Object.assign(ui.api.state.connections[0],{enabled:false,state:"disabled",latency_ms:null});await ui.poll();assert.equal(ui.latencyChart(1).points.length,1);
+    ui.api.state.connections[0].connection_id="2".repeat(32);await ui.poll();assert.equal(ui.latencyChart(1).points.length,0);assert.match(ui.latencyChart(1).text,/No latency measurements yet/);
+  },fixture({connections:[connection({enabled:true,state:"online",latency_ms:12})]}));
+  await test("a latency read failure marks retained history stale and the next successful read resumes it",async ui=>{
+    ui.api.history=latencyHistory([{timestamp:1010,latency_ms:40},{timestamp:1020,latency_ms:50}]);await ui.poll();
+    const points=ui.latencyChart(1).points;ui.api.failures.set("history","History is temporarily unavailable");await ui.poll();
+    assert.match(ui.latencyChart(1).text,/Updates unavailable/);assert.deepEqual(ui.latencyChart(1).points,points);
+    ui.api.failures.delete("history");ui.api.history.connections[0].latency.points.push({timestamp:1030,latency_ms:60});await ui.poll();
+    assert.equal(ui.latencyChart(1).points.length,3);assert.doesNotMatch(ui.latencyChart(1).text,/Updates unavailable/);
   },fixture({connections:[connection()]}));
   await test("Diagnostics runs real jobs, sorts live results and cancels explicitly",async ui=>{
     await ui.click("Diagnostics");assert.equal(ui.button("Test servers").disabled,true);await ui.change("Test subscription","demo");await ui.click("Test servers");

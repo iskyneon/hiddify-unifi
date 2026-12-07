@@ -17,7 +17,7 @@ import tempfile
 import time
 
 from .endpoint import EndpointError, render_proxy
-from .engine import PROXY_TYPES
+from .protocols import metadata_reason
 from .https_probe import ProbeError, clean_environment, probe_https, run_capture, stop_process
 from .subscriptions import (MAX_DOWNLOAD, SubscriptionError, SubscriptionStore,
                             atomic_write, check_alias, endpoints_from_config)
@@ -43,12 +43,13 @@ def candidate_metadata(entry) -> dict:
              and isinstance(name, str) and 1 <= len(name) <= 160
              and not any(ord(char) < 32 or ord(char) == 127 for char in name)
              and isinstance(protocol, str) and 1 <= len(protocol) <= 32)
-    compatible = bool(valid and protocol in PROXY_TYPES)
+    reason = metadata_reason(entry) if valid else "invalid-endpoint"
+    compatible = bool(valid and not reason)
     return {"id": identifier if isinstance(identifier, str) and ID.fullmatch(identifier) else "",
             "endpoint_id": identifier if isinstance(identifier, str) and ID.fullmatch(identifier) else "",
             "name": name if valid else "Unsupported server",
             "protocol": protocol if valid else "unknown", "compatible": compatible,
-            "reason": "" if compatible else "unsupported-protocol" if valid else "invalid-endpoint"}
+            "reason": reason}
 
 
 def _settings(root):

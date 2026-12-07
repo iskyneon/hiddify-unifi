@@ -28,6 +28,7 @@ function documentFromHTML(){
   const document={activeElement:null};document.root=new Element(document,"document");
   document.getElementById=id=>nodes(document.root).find(node=>node.id===id)||null;
   document.createElement=tag=>new Element(document,tag);
+  document.createElementNS=(_,tag)=>new Element(document,tag);
   document.querySelectorAll=selector=>nodes(document.root).filter(node=>selector==="[data-tab]"?!!node.dataset.tab:selector===".screen"?node.className.split(/\s+/).includes("screen"):false);
   const stack=[document.root],voids=new Set(["meta","link","input","br","hr","img"]);
   for(const token of html.match(/<!--[\s\S]*?-->|<\/?[^>]+>|[^<]+/g)){
@@ -73,6 +74,10 @@ async function harness(state){
     reviewText(){return $("policy-preview").hidden?"":text($("policy-preview"))},
     resultRows(){return nodes($("diagnostic-results")).filter(node=>node.dataset.result).map(node=>({id:node.dataset.result,text:text(node)}))},
     historyStates(){return nodes($("history-rows")).filter(node=>node.dataset.healthState).map(node=>node.dataset.healthState)},
+    latencyChart(slot){
+      const card=nodes($("connection-cards")).find(node=>node.dataset.connection===String(slot)),chart=nodes(card).find(node=>node.dataset.latency);
+      assert.ok(chart,"latency chart "+slot);return {text:text(chart),points:nodes(chart).filter(node=>node.attributes["data-latency-timestamp"]!=null).map(node=>({timestamp:Number(node.attributes["data-latency-timestamp"]),value:Number(node.attributes["data-latency-value"]),x:Number(node.attributes.cx),y:Number(node.attributes.cy)})),lines:nodes(chart).filter(node=>node.attributes["data-latency-line"]!=null).map(node=>node.attributes.points)};
+    },
     async poll(){clock.tick();await settle()},
     async unmount(){if(!alive)return;alive=false;events.pagehide();await settle()},
     async restore(){events.pageshow();alive=true;await settle()},
