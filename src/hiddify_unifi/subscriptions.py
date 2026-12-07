@@ -110,8 +110,9 @@ def endpoints_from_config(config: object) -> list[dict[str, str]]:
     return endpoints
 
 
-def parse_with_core(content: bytes, core_binary: str) -> list[dict[str, str]]:
-    if not content or len(content) > MAX_DOWNLOAD:
+def parse_config_with_core(content: bytes, core_binary: str) -> dict:
+    """Parse input without writing its secrets to stdout or command arguments."""
+    if not content or len(content) > MAX_PARSE:
         raise SubscriptionError("Subscription is empty or too large")
     # A local temporary file avoids passing subscription credentials in argv.
     with tempfile.TemporaryDirectory(prefix="hiddify-unifi-") as directory:
@@ -133,7 +134,15 @@ def parse_with_core(content: bytes, core_binary: str) -> list[dict[str, str]]:
         config = json.loads(result.stdout)
     except (UnicodeError, ValueError) as exc:
         raise SubscriptionError("Hiddify Core returned invalid JSON") from exc
-    return endpoints_from_config(config)
+    if not isinstance(config, dict):
+        raise SubscriptionError("Hiddify Core returned an invalid configuration")
+    return config
+
+
+def parse_with_core(content: bytes, core_binary: str) -> list[dict[str, str]]:
+    if len(content) > MAX_DOWNLOAD:
+        raise SubscriptionError("Subscription is too large")
+    return endpoints_from_config(parse_config_with_core(content, core_binary))
 
 
 def atomic_write(path: Path, data: bytes) -> None:
@@ -155,7 +164,7 @@ def atomic_write(path: Path, data: bytes) -> None:
 class SubscriptionStore:
     """Single-writer storage. A future daemon will own the mutation lock."""
 
-    def __init__(self, root: Path | str, core_binary: str = "HiddifyCli",
+    def __init__(self, root: Path | str, core_binary: str = "hiddify-core",
                  fetcher=None, parser=None):
         self.root = Path(root) / "subscriptions"
         self.core_binary = core_binary

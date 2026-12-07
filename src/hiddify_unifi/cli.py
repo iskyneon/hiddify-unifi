@@ -13,6 +13,7 @@ from . import __version__
 from .subscriptions import SubscriptionError, SubscriptionStore
 from .namespace import Namespace, NamespaceError
 from .native import query_native_clients, NativeInventoryError
+from .engine import EngineConfigError, stage_engine_config, slot_spec
 
 
 def doctor(core: str) -> dict:
@@ -60,6 +61,15 @@ def _parser() -> argparse.ArgumentParser:
     remove = actions.add_parser("remove", help="Delete saved subscription")
     remove.add_argument("alias")
     actions.add_parser("list", help="List subscriptions without URLs or credentials")
+    engine = sub.add_parser("engine", help="Stage private single-endpoint TUN config; does not launch VPN")
+    ep = engine.add_subparsers(dest="action", required=True)
+    spec = ep.add_parser("slot", help="Show reserved interface names/addresses")
+    spec.add_argument("slot", type=int, choices=range(1, 5))
+    render = ep.add_parser("render", help="Validate and stage configuration offline")
+    render.add_argument("alias")
+    render.add_argument("endpoint_id")
+    render.add_argument("slot", type=int, choices=range(1, 5))
+    render.add_argument("--replace", action="store_true")
     native = sub.add_parser("native", help="Read-only UniFi VPN client inventory")
     native.add_subparsers(dest="action", required=True).add_parser("inspect")
     network = sub.add_parser("namespace", help="Isolated namespace prototype; no VPN route")
@@ -78,6 +88,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "doctor":
             result = doctor(args.core)
+        elif args.command == "engine":
+            if args.action == "slot":
+                result = slot_spec(args.slot)
+            else:
+                result = stage_engine_config(args.home, args.alias, args.endpoint_id,
+                                             args.slot, args.core, replace=args.replace)
         elif args.command == "native":
             result = query_native_clients()
         elif args.command == "namespace":
@@ -111,9 +127,9 @@ def main(argv: list[str] | None = None) -> int:
                 result = {"removed": args.alias}
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
-    except (SubscriptionError, NamespaceError, NativeInventoryError, OSError) as exc:
+    except (SubscriptionError, NamespaceError, NativeInventoryError, EngineConfigError, OSError) as exc:
         # Never print an upstream exception chain or the secret URL.
-        if isinstance(exc, (SubscriptionError, NamespaceError, NativeInventoryError)):
+        if isinstance(exc, (SubscriptionError, NamespaceError, NativeInventoryError, EngineConfigError)):
             print("Error: " + str(exc), file=sys.stderr)
         else:
             print("Error: Unable to access local configuration", file=sys.stderr)
