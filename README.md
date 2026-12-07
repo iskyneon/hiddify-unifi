@@ -53,7 +53,7 @@ Manage subscription servers through native UniFi VPN profiles, assign routing po
 | UDM Pro | 6.0.19 | 11.1.61 |
 
 
-**Requirements:** ARM64 UniFi gateway, root shell access, locally installed UniFi Network, Python 3.10 or later, native WireGuard support and an available VPN client slot. Compatibility also depends on the installed UniFi OS and Network interface assets; architecture alone does not establish support.
+**Requirements:** ARM64 UniFi gateway, root shell access, Python 3.10 or later, native WireGuard support and an available VPN client slot.
 
 The limit is four active native VPN clients, including clients managed by other applications, and four saved Hiddify connections. Client traffic uses IPv4. Configure LAN DNS and traffic selection in UniFi.
 
@@ -63,14 +63,14 @@ Hiddify subscriptions are converted by the bundled Hiddify Core. The connection 
 
 | Protocol | Compatibility | Notes |
 | --- | --- | --- |
-| VLESS | Supported (tested) | Includes **WebSocket** and **XHTTP** servers |
+| **VLESS** | **Supported (tested)** | Includes **WebSocket** and **XHTTP** servers |
 | VMess | Supported | Server options must be supported by Core |
 | Trojan | Supported | Server options must be supported by Core |
 | Shadowsocks | Supported | Standalone proxy or paired with ShadowTLS |
 | Hysteria / Hysteria 2 | Supported | Requires reachability to the server's UDP port |
 | TUIC | Supported | Requires reachability to the server's UDP port |
 | Mieru | Supported | Server options must be supported by Core |
-| HTTP CONNECT | Supported (tested) | HTTP or HTTPS proxy |
+| HTTP CONNECT | Supported | HTTP or HTTPS proxy |
 | SOCKS | Supported | Server settings supplied by the subscription |
 | SSH | Supported | Server settings supplied by the subscription |
 | AnyTLS | Supported | Server options must be supported by Core |
@@ -241,10 +241,6 @@ curl -fsSL https://github.com/iskyneon/hiddify-unifi/releases/latest/download/in
 ```
 
 Removal restores owned UI changes and stops Hiddify services. Subscriptions, settings and history are retained. Reload the UniFi page afterward.
-
-## Building and testing
-
-See [Development](docs/development.md) for source setup, package builds and test commands.
 
 ## Upstream and forks
 
