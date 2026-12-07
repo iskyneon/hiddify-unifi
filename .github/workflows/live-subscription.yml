@@ -1,0 +1,54 @@
+name: Private Live Hiddify Subscription Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_nodes:
+        description: "Number of nodes to probe (1-6); never paste subscription URL here"
+        type: choice
+        options: ["3", "5", "6"]
+        default: "5"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hiddify-live-test
+  cancel-in-progress: false
+
+jobs:
+  live-arm64:
+    name: Verify live subscription through actual ARM64 Hiddify Core
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - name: Require URL stored as GitHub Actions Secret
+        env:
+          HIDDIFY_SUBSCRIPTION_URL: ${{ secrets.HIDDIFY_SUBSCRIPTION_URL }}
+        run: |
+          set -Eeuo pipefail
+          if [[ -z "$HIDDIFY_SUBSCRIPTION_URL" ]]; then
+            echo "::error::Set repository Actions secret HIDDIFY_SUBSCRIPTION_URL before running this workflow"
+            exit 1
+          fi
+          echo "Private URL supplied; value and token will not be printed"
+      - name: Download SHA-256-pinned official Linux ARM64 Hiddify Core
+        run: |
+          set -Eeuo pipefail
+          bash scripts/package_core.sh "$RUNNER_TEMP/download"
+          mkdir -p "$RUNNER_TEMP/core"
+          tar -xzf "$RUNNER_TEMP/download/hiddify-unifi-core-v6.0.0-linux-arm64.tar.gz" \
+            -C "$RUNNER_TEMP/core"
+          (cd "$RUNNER_TEMP/core" && sha256sum --check SHA256SUMS)
+          "$RUNNER_TEMP/core/bin/hiddify-core" version
+      - name: Parse live subscription and test actual proxy egress (read-only)
+        env:
+          HIDDIFY_SUBSCRIPTION_URL: ${{ secrets.HIDDIFY_SUBSCRIPTION_URL }}
+        run: |
+          set -Eeuo pipefail
+          export PYTHONPATH="$GITHUB_WORKSPACE/src"
+          python3 -m hiddify_unifi.live_test \
+            --core "$RUNNER_TEMP/core/bin/hiddify-core" \
+            --max-nodes "${{ inputs.max_nodes }}" --timeout 12
