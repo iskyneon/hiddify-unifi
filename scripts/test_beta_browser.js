@@ -30,6 +30,7 @@ function sampleState(){
 }
 async function exercise(browser,kind){
   const context=await browser.newContext({viewport:{width:1440,height:1000},deviceScaleFactor:1}),page=await context.newPage(),api=fakeAPI(sampleState()),errors=[];
+  Object.assign(api.servers.demo[0],{transport:"ws",security:"tls"});Object.assign(api.servers.demo[1],{transport:"xhttp",security:"tls"});
   const navClick=name=>page.getByRole(kind==="native"?"tab":"button",{name,exact:true}).click();
   page.setDefaultTimeout(15000);
   page.on("pageerror",error=>errors.push(error.message));

@@ -279,7 +279,7 @@ const HiddifyPolicies=(()=>{
  return {site,siteFromURL,id,equal,unwrap,eligibility,plan,destinations,preview,journalKey,validateJournal,journalAfterRefresh,completed,reset,run,createClient};
 })();
 // HIDDIFY_POLICIES_CORE_END
-  const API="/proxy/network/hiddify-native/api/",UI_VERSION="0.3.3";
+  const API="/proxy/network/hiddify-native/api/",UI_VERSION="0.3.4";
   const STATES={disabled:"Stopped",stopped:"Stopped",connecting:"Connecting…",online:"Online",failover:"Failover",offline:"Offline",error:"Error",unavailable:"Unavailable",unbound:"Profile missing",creating:"Creating…",deleting:"Deleting…",conflict:"Needs attention"};
   const HISTORY_STATES={online:"Online",failover:"Failover",offline:"Offline",disabled:"Disabled",unknown:"No data"};
   const JOB_ACTIVE=["queued","running","cancelling"];

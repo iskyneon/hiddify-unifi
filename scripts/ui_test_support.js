@@ -13,7 +13,7 @@ function operationJob(patch={}){
   return {job_id:"c".repeat(32),request_id:"d".repeat(32),kind:"update",slot:1,connection_id:CONNECTION_ID,name:"Home VPN",state:"queued",phase:"queued",tested:0,total:2,healthy:0,cancellable:true,message:"",error_code:null,result:null,...patch};
 }
 function fixture(patch={}){
-  return {version:"0.3.3",site:"default",mode:"native-connections",activation_supported:true,network_api_available:true,
+  return {version:"0.3.4",site:"default",mode:"native-connections",activation_supported:true,network_api_available:true,
     subscriptions:[{alias:"demo",name:"Demo",count:2,revision:"demo-1",used_by:[]},{alias:"backup",name:"Backup",count:1,revision:"backup-1",used_by:[]}],connections:[],connection_operation:null,native_ui:{state:"current"},...patch};
 }
 function memoryStorage(){
@@ -40,7 +40,7 @@ function fakeAPI(state=fixture()){
   const nativeNetworks=state.policy_networks||state.connections.filter(row=>row.network_id).map(row=>({_id:row.network_id,name:row.name,enabled:row.enabled,purpose:"vpn-client"}));
   const api={state,calls,failures,servers,routes:copy(nativeRoutes),networks:copy(nativeNetworks),nativeWriteFailures:new Map(),nativeToken:"ui-test-csrf",panelToken:"ui-test-csrf",
     events:state.test_events||[],history:state.test_history||null,diagnosticJob:state.test_diagnostic_job||null,
-    settings:{version:"0.3.3",channel:"Release",core_version:"test-core",revision:"settings-1",settings:{health_url:"https://1.1.1.1/cdn-cgi/trace",health_interval:10,health_timeout:8,failure_threshold:3,failover_cooldown:60,candidate_concurrency:2}},
+    settings:{version:"0.3.4",channel:"Release",core_version:"test-core",revision:"settings-1",settings:{health_url:"https://1.1.1.1/cdn-cgi/trace",health_interval:10,health_timeout:8,failure_threshold:3,failover_cooldown:60,candidate_concurrency:2}},
     completeSelection(state="completed"){
       const job=api.state.connection_operation;assert.ok(job);
       if(state==="completed"){
@@ -392,7 +392,7 @@ async function behaviorSuite(name,makeUI){
     pending.release();await ui.click("Refresh policies");assert.match(ui.policyRow("guest"),/Guest devices/);assert.equal(ui.clock.intervals.size,1);
   },policyFixture());
   await test("beta navigation removes global Refresh and exposes actual monitoring settings",async ui=>{
-    assert.equal(ui.button("Refresh"),null);assert.doesNotMatch(ui.text(),/Beta/);await ui.click("Settings");assert.equal(ui.activeTab(),"settings");assert.match(ui.text(),/Release/);assert.doesNotMatch(ui.text(),/Beta/);assert.match(ui.text(),/0\.3\.3/);assert.match(ui.text(),/test-core/);
+    assert.equal(ui.button("Refresh"),null);assert.doesNotMatch(ui.text(),/Beta/);await ui.click("Settings");assert.equal(ui.activeTab(),"settings");assert.match(ui.text(),/Release/);assert.doesNotMatch(ui.text(),/Beta/);assert.match(ui.text(),/0\.3\.4/);assert.match(ui.text(),/test-core/);
     assert.equal(ui.field("Health check URL").value,"https://1.1.1.1/cdn-cgi/trace");assert.equal(String(ui.field("Check interval (seconds)").value),"10");
     await ui.change("Check interval (seconds)","20");await ui.change("Timeout (seconds)","25");await ui.click("Save settings");
     assert.match(ui.text(),/timeout must not exceed/);assert.equal(ui.api.calls.filter(call=>call.path==="settings/update").length,0);
