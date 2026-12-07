@@ -50,7 +50,7 @@ def compose(content: str, template: str, remove: bool = False) -> str:
             raise RouteError("Hiddify nginx route block is incomplete")
         result = content[:match.start()] + ("" if remove else "\n" + block) + content[match.end():]
     else:
-        result = content if remove else content.rstrip("\n") + "\n" + block
+        result = content if remove else content + "\n" + block
     if re.findall(r"# AWG-NATIVE-BEGIN.*?# AWG-NATIVE-END", result, re.S) != original_awg:
         raise RouteError("Existing Amnezia UniFi nginx configuration changed unexpectedly")
     return result
