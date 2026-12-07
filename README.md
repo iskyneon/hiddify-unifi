@@ -10,8 +10,6 @@ Manage subscription servers through native UniFi VPN profiles, assign routing po
 ![channel](https://img.shields.io/badge/channel-Beta-orange)
 ![architecture](https://img.shields.io/badge/architecture-ARM64-informational)
 
-**Release status:** `0.3.1b` is the published installer. The `0.3.2b` background-selection fix is in the source tree and awaits CI and package publication. The command below installs `0.3.1b`, which still waits for candidate selection when saving an enabled Automatic connection.
-
 ---
 
 ## Contents
