@@ -9,53 +9,70 @@
 ![status](https://img.shields.io/badge/status-pre--alpha-orange)
 ![target](https://img.shields.io/badge/target-Linux%20ARM64-blue)
 
-**Status: pre-alpha — not a production installer.**
+**Status: pre-alpha — functional test client and web UI, NOT production PBR.**
 The official ARM64 Core and real WS/XHTTP/HTTP forwarding have passed live CI.
-The gateway control plane includes a **disabled-only** native UniFi VPN Client
-and PBR provisioning module with guarded rollback. A new read-only companion
-panel exposes a sanitized overview and a PBR **preview** via the authenticated
-UniFi nginx proxy. No web endpoint can activate or delete VPN/PBR objects.
-No gateway configuration has been changed by this project.
+A functional, hardened on-gateway Core service now supports subscription
+import, manual endpoint selection, Connect, Disconnect and real HTTPS probes
+through a localhost-only SOCKS5/HTTP proxy. These same operations are exposed
+in the authenticated UniFi companion panel. **Gateway LAN routing via native
+UniFi VPN Client / PBR is not enabled.** No production UDM Pro has yet been
+used to verify the one-command test installation.
 
-## One-command UDM Pro **preview** (not yet a VPN)
+## Install functional client + web UI in one command (experimental)
 
-The one-command bootstrap is now committed as [install.sh](install.sh).
-It has passed a real GitHub source-download + read-only preflight on an ARM64
-CI runner. **No live UniFi gateway has been used to verify installation.**
-Run only on a test gateway or after a configuration backup.
+The one-command bootstrap is [install.sh](install.sh).
+It installs the **real Hiddify Core v6.0.0 (SHA-256 pinned)**, a hardened
+systemd service and the authenticated UniFi companion web panel. The client
+has a loopback-only SOCKS5/HTTP listener and does not change WAN, native UniFi
+VPN Client, PBR, or existing AmneziaWG objects. Hardware compatibility is
+unverified; make a gateway configuration backup first.
 
-Check without installation:
+Check the environment without installation:
 
 ```bash
 curl -fsSL "https://raw.githubusercontent.com/iskyneon/hiddify-unifi/main/install.sh" -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh --check
 ```
 
-To install the **read-only** diagnostics/UI page after preflight:
+Install the test client **and** web interface in one command:
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/iskyneon/hiddify-unifi/main/install.sh" -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh --check && bash /tmp/hiddify-install.sh --install-readonly
+curl -fsSL "https://raw.githubusercontent.com/iskyneon/hiddify-unifi/main/install.sh" -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh --install-test
 ```
 
-Open: `https://YOUR-UNIFI-GATEWAY/proxy/network/hiddify-native/ui`
-while authenticated in UniFi. This standalone companion is **not** registered
-under Settings > VPN, cannot activate Hiddify Core, and cannot create
-or enable PBR. The subscription secret used by GitHub Actions is not
-transferred to the gateway.
+After installation open `https://YOUR-UNIFI-GATEWAY/proxy/network/hiddify-native/ui`
+in an authenticated UniFi administrator session:
 
-Check installation:
+1. **Subscriptions → Add a subscription** (paste the private HTTPS URL).
+2. **VPN Client → choose subscription and endpoint → Connect**.
+3. Press **Test HTTPS**. A pass means HTTPS 204 was reached via the selected proxy.
+4. Press **Disconnect** to stop Core.
+
+The GitHub Actions subscription secret is **not** automatically copied to
+the gateway. You must import your own subscription once through the UI.
+
+To verify from the gateway shell when Core is connected:
+
+```bash
+curl --socks5-hostname 127.0.0.1:53180 -sS -o /dev/null -w '%{http_code}\n' https://cp.cloudflare.com/generate_204
+```
+
+Expected result: `204`.
+
+Check status:
 
 ```bash
 bash /tmp/hiddify-install.sh --status
 ```
 
-Remove only the read-only preview (preserves AmneziaWG and
-`/data/hiddify-native`):
+Remove test client + web UI (preserves subscriptions and AmneziaWG):
 
 ```bash
-bash /tmp/hiddify-install.sh --remove-readonly
+bash /tmp/hiddify-install.sh --remove-test
 ```
 
-See [panel setup and security limitations](docs/ui-preview.md).
+**Important:** this is a working *on-gateway proxy client* test, not yet
+a transparent LAN VPN. Native Settings → VPN registration and policy routing
+are still pending. See [functional test guide](docs/functional-test.md).
 
 ## Planned features
 
@@ -89,10 +106,12 @@ Actual protocol and hardware support must be verified; this is a roadmap.
 | Native UniFi profile cryptographic identity check | Implemented read-only; hardware pending |
 | Native VPN Client + PBR create (disabled only) | **Implemented in control module; 100% mocked UniFi API tests** |
 | Scoped conflict check and rollback journal | **Implemented and tested; hardware pending** |
-| Read-only authenticated UniFi companion panel | **Implemented, Linux CI-tested; UDM Pro hardware pending** |
-| LAN-specific VPN/PBR preview endpoint | **Implemented without mutation** |
+| Functional localhost Core test client (SOCKS5/HTTP) | **Implemented; live import/connect/HTTPS/stop passed ARM64 CI** |
+| Web UI subscription import, endpoint selection, Connect/Disconnect/Test | **Implemented; UDM Pro hardware pending** |
+| Authenticated UniFi companion panel | **Implemented and CI-tested; on-device pending** |
+| LAN-specific VPN/PBR preview endpoint | **Implemented without gateway mutation** |
 | AWG-safe nginx route composition and rollback | **Implemented and tested; on-device pending** |
-| Read-only preview installer and removal | **Opt-in script; not run on a gateway** |
+| One-command test client + web UI installer | **Implemented and ARM64 preflight tested; on-device pending** |
 | Native Settings → VPN menu entry | Not installed; requires AWG-compatible compositor |
 | Production gateway egress and PBR activation | Not implemented |
 | Production installer / release | Not implemented |
@@ -113,12 +132,12 @@ authenticated administrator panel after on-device compatibility checks.
 
 ## Read-only UniFi companion panel
 
-A new [read-only web panel](docs/ui-preview.md) is available in source under
-[web/](web/). It contains Overview, Subscriptions, Connections and
-UniFi Integration previews. It uses a dedicated authenticated nginx route and
-a restricted Unix socket and does not change native VPN profiles, PBR or
-AmneziaWG. A safe, disabled-only PBR preview is available; **no activation or
-deletion endpoint exists**.
+The authenticated [web panel](docs/functional-test.md) provides
+Overview, Subscriptions, Connections, VPN Client and UniFi Integration.
+The VPN Client tab actually starts/stops a **local-only Hiddify proxy**,
+while the UniFi Integration tab still previews disabled PBR only. It uses
+a dedicated authenticated nginx route and a restricted UNIX socket and does
+not change native VPN profiles, PBR or AmneziaWG.
 
 Read-only local preflight, without installation:
 
