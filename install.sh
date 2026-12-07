@@ -2,7 +2,7 @@
 # One-command, SHA256-checked full Hiddify UniFi release. No local compilation.
 set -eu
 umask 077
-VERSION='0.3.3'
+VERSION='0.3.4'
 BASE="https://github.com/iskyneon/hiddify-unifi/releases/download/v$VERSION"
 FILE="hiddify-unifi-v$VERSION.run"
 CHECKSUM="hiddify-unifi-v$VERSION.sha256"

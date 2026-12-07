@@ -281,7 +281,7 @@ const HiddifyPolicies=(()=>{
 })();
 // HIDDIFY_POLICIES_CORE_END
 const API="/proxy/network/hiddify-native/api/";
-const UI_VERSION="0.3.3";
+const UI_VERSION="0.3.4";
 const STATES={disabled:"Stopped",stopped:"Stopped",connecting:"Connecting…",online:"Online",failover:"Failover",offline:"Offline",error:"Error",unavailable:"Unavailable",unbound:"Profile missing",creating:"Creating…",deleting:"Deleting…",conflict:"Needs attention"};
 const HISTORY_STATES={online:"Online",failover:"Failover",offline:"Offline",disabled:"Disabled",unknown:"No data"};
 const JOB_ACTIVE=["queued","running","cancelling"];
@@ -291,6 +291,16 @@ const selectionTitle=job=>({completed:"Server selection completed",cancelled:"Se
 const actionId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,"0")).join("");
 const compatibleEndpoint=endpoint=>endpoint?.compatible!==false;
 const displaySubscription=item=>item.name||item.alias;
+function endpointProtocol(endpoint){
+ const names={vless:"VLESS",vmess:"VMess",trojan:"Trojan",shadowsocks:"Shadowsocks",shadowsocksr:"ShadowsocksR",hysteria:"Hysteria",hysteria2:"Hysteria 2",tuic:"TUIC",socks:"SOCKS",http:"HTTP",ssh:"SSH",anytls:"AnyTLS",snell:"Snell",mieru:"Mieru",wireguard:"WireGuard",naive:"Naive",shadowtls:"ShadowTLS",ws:"WS",xhttp:"XHTTP",grpc:"gRPC",httpupgrade:"HTTPUpgrade",quic:"QUIC",tcp:"TCP",udp:"UDP",tls:"TLS",reality:"REALITY"};
+ const optional=(value,omitted)=>typeof value==="string"&&!omitted.includes(value.toLowerCase())?value:"";
+ return [endpoint?.protocol,optional(endpoint?.transport,["unknown","default"]),optional(endpoint?.security,["unknown","none"])].filter(value=>typeof value==="string"&&value).map(value=>names[value.toLowerCase()]||value).join(" · ")||"Unknown";
+}
+function diagnosticRecheck(job,subscriptions){
+ if(!job)return "";
+ if(!job.subscription_revision)return "These saved results need rechecking — run Test servers again.";
+ return subscriptions.find(item=>item.alias===job.alias)?.revision===job.subscription_revision?"":"Subscription changed — run Test servers again.";
+}
 const timeText=stamp=>Number.isFinite(stamp)?new Date(stamp*1000).toLocaleString():"—";
 function timelineSegments(start,end,segments){
  if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return [];
@@ -385,6 +395,7 @@ function Panel(){
  const [alias,setAlias]=React.useState(""),[url,setUrl]=React.useState("");
  const [extra,setExtra]=React.useState({history:null,hours:24,historyError:"",events:[],eventsError:"",eventsLoaded:false,settings:null,settingsDraft:null,settingsError:"",settingsLoading:false,diagnosticAlias:"",diagnosticEndpoints:[],diagnosticAll:true,diagnosticCandidates:[],diagnosticJob:null,diagnosticSeenId:"",diagnosticRestored:false,diagnosticError:"",diagnosticLoading:false,subscriptionEdit:null,subscriptionDelete:null});
  const extraState=React.useRef(extra),extraReads=React.useRef(new Map()),tabState=React.useRef("connections");
+ const diagnosticInventory=React.useRef({key:"",pending:"",generation:0});
  const mounted=React.useRef(false),locked=React.useRef(false),apiState=React.useRef(null),freshState=React.useRef(false),csrf=React.useRef("");
  const reads=React.useRef(null),controllers=React.useRef(new Set()),endpointRead=React.useRef(null),endpointSeq=React.useRef(0);
  const policyState=React.useRef(policy),policyContext=React.useRef(null);
@@ -463,19 +474,30 @@ function Panel(){
   },"diagnosticError");
  }
  async function loadDiagnosticEndpoints(value){
-  changeExtra({diagnosticEndpoints:[],diagnosticLoading:!!value});
-  if(!value)return;
-  await extraRequest("diagnostic-endpoints","endpoints",{alias:value},result=>{if(extraState.current.diagnosticAlias===value)changeExtra({diagnosticEndpoints:(result.endpoints||[]).filter(endpoint=>typeof endpoint.id==="string"&&typeof endpoint.name==="string")})},"diagnosticError",true);
-  if(mounted.current&&extraState.current.diagnosticAlias===value)changeExtra({diagnosticLoading:false});
+  if(!mounted.current||locked.current||!freshState.current||apiState.current?.version!==UI_VERSION)return;
+  const inventory=diagnosticInventory.current,key=diagnosticKey(value);
+  if(key&&(inventory.key===key||inventory.pending===key))return;
+  const generation=++inventory.generation;inventory.key="";inventory.pending=key;cancelExtra("diagnostic-endpoints");
+  changeExtra({diagnosticEndpoints:[],diagnosticLoading:!!key});if(!key)return;
+  await extraRequest("diagnostic-endpoints","endpoints",{alias:value},result=>{
+   const current=extraState.current;
+   if(current.diagnosticAlias!==value||inventory.generation!==generation||diagnosticKey(value)!==key)return;
+   const endpoints=(result.endpoints||[]).filter(endpoint=>typeof endpoint.id==="string"&&typeof endpoint.name==="string"),allowed=new Set(endpoints.filter(compatibleEndpoint).map(endpoint=>endpoint.id));
+   inventory.key=key;changeExtra({diagnosticEndpoints:endpoints,diagnosticCandidates:current.diagnosticAll?[]:current.diagnosticCandidates.filter(id=>allowed.has(id))});
+  },"diagnosticError",true);
+  if(inventory.generation===generation){inventory.pending="";changeExtra({diagnosticLoading:false})}
  }
+ function diagnosticKey(value){const subscription=apiState.current?.subscriptions?.find(item=>item.alias===value);return value&&subscription?JSON.stringify([value,subscription.revision||""]):""}
+ function syncDiagnosticEndpoints(){if(extraState.current.diagnosticAlias)loadDiagnosticEndpoints(extraState.current.diagnosticAlias)}
  function chooseDiagnostic(value){
   if(JOB_ACTIVE.includes(extraState.current.diagnosticJob?.state))return;
-  cancelExtra("diagnostic-status");
-  changeExtra({diagnosticAlias:value,diagnosticAll:true,diagnosticCandidates:[],diagnosticJob:null,diagnosticRestored:true,diagnosticError:""});loadDiagnosticEndpoints(value);
+  cancelExtra("diagnostic-status");cancelExtra("diagnostic-endpoints");
+  Object.assign(diagnosticInventory.current,{key:"",pending:"",generation:diagnosticInventory.current.generation+1});
+  changeExtra({diagnosticAlias:value,diagnosticEndpoints:[],diagnosticLoading:false,diagnosticAll:true,diagnosticCandidates:[],diagnosticJob:null,diagnosticRestored:true,diagnosticError:""});loadDiagnosticEndpoints(value);
  }
  async function startDiagnostic(){
   const current=extraState.current,count=current.diagnosticAll?current.diagnosticEndpoints.filter(compatibleEndpoint).length:current.diagnosticCandidates.length;
-  if(!current.diagnosticAlias||JOB_ACTIVE.includes(current.diagnosticJob?.state)||count<1||count>100)return;cancelExtra("diagnostic-status");
+  if(!current.diagnosticAlias||current.diagnosticLoading||diagnosticInventory.current.key!==diagnosticKey(current.diagnosticAlias)||JOB_ACTIVE.includes(current.diagnosticJob?.state)||count<1||count>100)return;cancelExtra("diagnostic-status");
   await operation("Starting server checks…",async()=>{const job=await post("diagnostics/start",{alias:current.diagnosticAlias,candidate_ids:current.diagnosticAll?[]:current.diagnosticCandidates});changeExtra({diagnosticJob:job,diagnosticSeenId:job.job_id,diagnosticRestored:true,diagnosticError:""})});
  }
  async function cancelDiagnostic(){
@@ -632,7 +654,7 @@ function Panel(){
   try{
    const body=await request("state",undefined,controller,10000);
    if(reads.current!==controller)return;
-   apiState.current=body;freshState.current=true;setData(body);setFresh(true);setReadError("");if(epoch===jobEpoch.current)adoptSelection(body.connection_operation);pollExtras();
+   apiState.current=body;freshState.current=true;setData(body);setFresh(true);setReadError("");if(epoch===jobEpoch.current)adoptSelection(body.connection_operation);syncDiagnosticEndpoints();pollExtras();
   }catch(exc){if(mounted.current&&reads.current===controller){freshState.current=false;setFresh(false);setReadError("Unable to refresh connection status. Check your UniFi session and refresh.")}}
   finally{if(reads.current===controller)reads.current=null}
  }
@@ -743,11 +765,11 @@ function Panel(){
   form.selection_mode==="automatic"&&h("p",{className:"hid-note"},"Choose the fastest healthy server and switch to another server after repeated failures. The native VPN profile and its policies stay in place."),
   form.selection_mode==="automatic"&&poolSize>100&&h("p",{className:"hid-alert"},"Select up to 100 compatible servers in the server pool."),
   (form.selection_mode==="manual"||!form.enabled)&&field(form.selection_mode==="automatic"?"Initial server":"Server",h("select",{value:form.endpoint_id,disabled:formBusy||endpointBusy||!form.alias,onChange:event=>chooseServer(event.target.value)},
-   h("option",{value:""},endpointBusy?"Loading servers…":"Select a server"),...endpoints.map(item=>h("option",{key:item.id,value:item.id,disabled:!compatibleEndpoint(item)},item.name+" · "+item.protocol+(compatibleEndpoint(item)?"":" · Unsupported"))),
+   h("option",{value:""},endpointBusy?"Loading servers…":"Select a server"),...endpoints.map(item=>h("option",{key:item.id,value:item.id,disabled:!compatibleEndpoint(item)},item.name+" · "+endpointProtocol(item)+(compatibleEndpoint(item)?"":" · Unsupported"))),
    form.endpoint_id&&!endpoints.some(item=>item.id===form.endpoint_id)&&h("option",{value:form.endpoint_id},"Saved server unavailable · choose another"))),
   form.selection_mode==="automatic"&&h("details",{className:"hid-pool"},h("summary",null,"Server pool · "+(form.poolAll?"All compatible servers":form.candidate_ids.length+" selected")),
    h("label",{className:"hid-check"},h("input",{type:"checkbox",checked:form.poolAll,disabled:formBusy||endpointBusy,onChange:event=>setForm(current=>({...current,poolAll:event.target.checked,candidate_ids:event.target.checked?[]:endpoints.filter(compatibleEndpoint).map(item=>item.id)}))}),"Use all compatible servers"),
-   h("div",{className:"hid-pool-options"},...endpoints.map(item=>h("label",{key:item.id},h("input",{type:"checkbox","aria-label":"Use "+item.name,checked:compatibleEndpoint(item)&&(form.poolAll||form.candidate_ids.includes(item.id)),disabled:formBusy||!compatibleEndpoint(item),onChange:event=>changeConnectionPool(item.id,event.target.checked)}),item.name,h("small",null,compatibleEndpoint(item)?item.protocol:"Unsupported"))))),
+   h("div",{className:"hid-pool-options"},...endpoints.map(item=>h("label",{key:item.id},h("input",{type:"checkbox","aria-label":"Use "+item.name,checked:compatibleEndpoint(item)&&(form.poolAll||form.candidate_ids.includes(item.id)),disabled:formBusy||!compatibleEndpoint(item),onChange:event=>changeConnectionPool(item.id,event.target.checked)}),item.name,h("small",null,compatibleEndpoint(item)?endpointProtocol(item):"Unsupported"))))),
   !subs.length&&h("p",{className:"hid-note"},"Add a subscription to choose a server."," ",btn("Add a subscription",()=>selectTab("subscriptions"))),
   h("label",{className:"hid-check"},h("input",{type:"checkbox",checked:form.enabled,disabled:formBusy,onChange:event=>edit("enabled",event.target.checked)}),"Enable connection"),
   h("p",{className:"hid-note"},"Devices and networks use this connection only after you assign a UniFi policy. You can manage policies separately after creation."),
@@ -862,7 +884,7 @@ function Panel(){
     h("div",{className:"hid-actions"},btn("Cancel",()=>changePolicies({confirm:null})),btn(policy.confirm.action==="restore"?"Confirm restore":"Confirm discard",()=>policy.confirm.action==="restore"?applyPolicies(true):discardJournal(),true,policy.confirm.action==="restore"&&!policyAvailable)))));
  const events=h("div",{className:"hid-stack"},h("h3",null,"Events"),extra.eventsError&&h("p",{className:"hid-alert",role:"alert"},extra.eventsError),
   extra.events.length?h("ul",{className:"hid-events"},...extra.events.slice().sort((a,b)=>b.timestamp-a.timestamp).map((event,index)=>h("li",{key:event.id||index},h("time",null,timeText(event.timestamp)),h("div",null,h("strong",null,event.name||"Hiddify"),h("p",null,message({message:event.message||event.kind})))))):h("p",{className:"hid-note"},extra.eventsLoaded?"No events recorded yet.":"Loading events…"));
- const job=extra.diagnosticJob,jobActive=JOB_ACTIVE.includes(job?.state),jobResults=rankedResults(job);
+ const job=extra.diagnosticJob,jobActive=JOB_ACTIVE.includes(job?.state),jobResults=rankedResults(job),recheck=diagnosticRecheck(job,subs);
  const diagnosticStatus=job?({queued:"Waiting to test servers…",running:"Testing servers…",cancelling:"Cancelling server checks…",cancelled:"Server checks cancelled.",completed:"HTTPS tests complete. Results ranked by response time.",failed:"Server checks failed."}[job.state]||job.state)+" "+jobResults.filter(item=>!["queued","checking"].includes(item.state)).length+" / "+jobResults.length+" finished.":"Choose a subscription to test its servers.";
  const diagnostics=h("div",{className:"hid-stack",style:{maxWidth:1120}},h("div",null,h("h3",null,"Diagnostics"),h("p",{className:"hid-note"},"Test subscription servers with real HTTPS requests. Healthy servers are sorted by median response time. These checks do not change a connection or its policies.")),
   h("div",{className:"hid-policy-tools"},field("Test subscription",h("select",{value:extra.diagnosticAlias,disabled:!!busy||jobActive,onChange:event=>chooseDiagnostic(event.target.value)},options(subs.map(item=>({value:item.alias,label:displaySubscription(item)})),"Select a subscription"))),
@@ -870,10 +892,10 @@ function Panel(){
   h("p",{className:"hid-note"},"Test up to 100 compatible servers at a time. Narrow the test pool for larger subscriptions."),
   h("details",{className:"hid-pool"},h("summary",null,"Test pool · "+(extra.diagnosticAll?"All compatible servers":extra.diagnosticCandidates.length+" selected")),
    h("label",{className:"hid-check"},h("input",{type:"checkbox",checked:extra.diagnosticAll,disabled:!!busy||jobActive||extra.diagnosticLoading,onChange:event=>changeExtra({diagnosticAll:event.target.checked,diagnosticCandidates:event.target.checked?[]:extra.diagnosticEndpoints.filter(compatibleEndpoint).map(item=>item.id)})}),"Test all compatible servers"),
-   h("div",{className:"hid-pool-options"},...extra.diagnosticEndpoints.map(item=>h("label",{key:item.id},h("input",{type:"checkbox","aria-label":"Test "+item.name,checked:compatibleEndpoint(item)&&(extra.diagnosticAll||extra.diagnosticCandidates.includes(item.id)),disabled:!!busy||jobActive||!compatibleEndpoint(item),onChange:event=>{const current=extraState.current,list=current.diagnosticAll?current.diagnosticEndpoints.filter(compatibleEndpoint).map(endpoint=>endpoint.id):current.diagnosticCandidates;changeExtra({diagnosticAll:false,diagnosticCandidates:event.target.checked?[...new Set([...list,item.id])]:list.filter(id=>id!==item.id)})}}),item.name,h("small",null,compatibleEndpoint(item)?item.protocol:item.reason||"Unsupported"))))),
-  extra.diagnosticError&&h("p",{className:"hid-alert",role:"alert"},extra.diagnosticError),h("p",{className:"hid-feedback",role:"status"},diagnosticStatus),job?.error_code&&h("p",{className:"hid-alert"},String(job.error_code).replace(/_/g," ")),
+   h("div",{className:"hid-pool-options"},...extra.diagnosticEndpoints.map(item=>h("label",{key:item.id},h("input",{type:"checkbox","aria-label":"Test "+item.name,checked:compatibleEndpoint(item)&&(extra.diagnosticAll||extra.diagnosticCandidates.includes(item.id)),disabled:!!busy||jobActive||!compatibleEndpoint(item),onChange:event=>{const current=extraState.current,list=current.diagnosticAll?current.diagnosticEndpoints.filter(compatibleEndpoint).map(endpoint=>endpoint.id):current.diagnosticCandidates;changeExtra({diagnosticAll:false,diagnosticCandidates:event.target.checked?[...new Set([...list,item.id])]:list.filter(id=>id!==item.id)})}}),item.name,h("small",null,compatibleEndpoint(item)?endpointProtocol(item):item.reason||"Unsupported"))))),
+  extra.diagnosticError&&h("p",{className:"hid-alert",role:"alert"},extra.diagnosticError),recheck&&h("p",{className:"hid-alert",role:"status"},recheck),h("p",{className:"hid-feedback",role:"status"},diagnosticStatus),job?.error_code&&h("p",{className:"hid-alert"},String(job.error_code).replace(/_/g," ")),
   h("div",{className:"hid-table-scroll"},h("table",{className:"hid-table"},h("thead",null,h("tr",null,...["Server","Protocol","Status","Latency","Samples","Details"].map(label=>h("th",{key:label},label)))),h("tbody",null,...jobResults.map(item=>h("tr",{key:item.endpoint_id||item.id,"data-result":item.endpoint_id||item.id},
-   h("td",null,item.name),h("td",null,item.protocol),h("td",null,{queued:"Queued",checking:"Checking…",healthy:"Healthy",failed:"Failed",cancelled:"Cancelled",skipped:"Skipped"}[item.state]||"Unavailable"),h("td",null,item.healthy&&Number.isFinite(item.latency_ms)?item.latency_ms+" ms":"—"),h("td",null,(item.success_count||0)+" / "+(item.requested_samples||item.sample_count||3)),h("td",null,item.error_code?String(item.error_code).replace(/_/g," "):"—")))))));
+   h("td",null,item.name),h("td",null,endpointProtocol(item)),h("td",null,{queued:"Queued",checking:"Checking…",healthy:"Healthy",failed:"Failed",cancelled:"Cancelled",skipped:"Skipped"}[item.state]||"Unavailable"),h("td",null,item.healthy&&Number.isFinite(item.latency_ms)?item.latency_ms+" ms":"—"),h("td",null,(item.success_count||0)+" / "+(item.requested_samples||item.sample_count||3)),h("td",null,item.error_code?String(item.error_code).replace(/_/g," "):"—")))))));
  const settingsDraft=extra.settingsDraft;
  const settings=h("div",{className:"hid-stack",style:{maxWidth:800}},h("section",{className:"hid-section"},h("h3",null,"Health checks"),h("p",{className:"hid-note"},"These settings control connection monitoring and automatic server selection."),
   extra.settingsError&&h("p",{className:"hid-alert",role:"alert"},extra.settingsError),

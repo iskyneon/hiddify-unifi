@@ -19,12 +19,13 @@ from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .protocols import configuration_reason
+from .protocols import configuration_reason, connection_metadata
 
 MAX_DOWNLOAD = 1024 * 1024
 MAX_PARSE = 4 * 1024 * 1024
 ALIAS_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}\Z")
-# Manager's /auto and legacy /sub routes select the client format from UA.
+# Manager's root and /auto routes select the client format from UA. Explicit
+# /sub, /sub64 and /all.txt routes keep their share-link format regardless of UA.
 # Generic "Hiddify..." receives share links; HiddifyNext receives the complete
 # Core JSON (including protocols not expressible in that share-link subset).
 # This is the bundled Core compatibility version, not our product version.
@@ -142,7 +143,8 @@ def endpoints_from_config(config: object) -> list[dict]:
             continue
         used.add(identity)
         reason = configuration_reason(entry, outbounds, source=source)
-        metadata = {"id": identity, "name": tag, "protocol": protocol}
+        metadata = {"id": identity, "name": tag, "protocol": protocol,
+                    **connection_metadata(entry, outbounds)}
         if source != "outbounds":
             metadata["source"] = source
         if reason:

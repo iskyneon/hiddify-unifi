@@ -23,7 +23,7 @@ done
 
 cd "$GITHUB_WORKSPACE"
 PRODUCT_VERSION="${PRODUCT_TAG#v}"
-BASELINE_TAG="v0.3.1b"
+BASELINE_TAG="v0.3.3"
 BASELINE_VERSION="${BASELINE_TAG#v}"
 BOOTSTRAP_URL="https://raw.githubusercontent.com/iskyneon/hiddify-unifi/$PRODUCT_TAG/install.sh"
 PROOF_DIR="$(mktemp -d "$RUNNER_TEMP/public-managed-installer.XXXXXX")"

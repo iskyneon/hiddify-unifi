@@ -13,6 +13,14 @@ PROXY_TYPES = frozenset({
     "tuic", "mieru", "http", "socks", "ssh", "anytls", "snell",
 })
 
+# Only fixed public values leave a parsed config. Never use a tag, address,
+# arbitrary nested string or the presence of xray_fragment as a transport.
+TRANSPORT_TYPES = frozenset({
+    "tcp", "udp", "http", "ws", "quic", "grpc", "httpupgrade", "xhttp",
+    "raw", "kcp", "mkcp", "xdrive", "shadowtls", "default", "unknown",
+})
+SECURITY_TYPES = frozenset({"none", "tls", "reality", "unknown"})
+
 UNSAFE_DIALER_FIELDS = frozenset({
     "bind_interface", "routing_mark", "inet4_bind_address", "inet6_bind_address",
     "netns", "protect_path", "network_strategy", "network_type", "fallback_network_type",
@@ -68,3 +76,52 @@ def metadata_reason(entry):
                 "transport-only" if protocol == "shadowtls" else "unsupported-protocol")
     reason = entry.get("reason", "")
     return reason if reason in {"unsupported-configuration", "unsupported-chain"} else ""
+
+
+def public_connection_metadata(entry):
+    """Keep only validated metadata enums, including for older saved records."""
+    if not isinstance(entry, dict):
+        return {"transport": "unknown", "security": "unknown"}
+    transport, security = entry.get("transport"), entry.get("security")
+    return {
+        "transport": transport if isinstance(transport, str) and transport in TRANSPORT_TYPES else "unknown",
+        "security": security if isinstance(security, str) and security in SECURITY_TYPES else "unknown",
+    }
+
+
+def connection_metadata(entry, outbounds=()):
+    """Read transport and outer TLS from the actual selected Core options.
+
+    VLESS, VMess and Trojan use TCP without a V2Ray transport. For protocols
+    whose own transport differs, absence is labelled ``default``. This field
+    does not claim that a server supports UDP or that a live probe succeeded.
+    """
+    if not isinstance(entry, dict):
+        return public_connection_metadata(None)
+    protocol = entry.get("type")
+    transport = entry.get("transport")
+    if transport is None:
+        kind = "tcp" if protocol in {"vless", "vmess", "trojan"} else "default"
+    elif isinstance(transport, dict):
+        kind = transport.get("type")
+    else:
+        kind = "unknown"
+    tls_entry = entry
+    if (protocol == "shadowsocks" and entry.get("detour")
+            and not configuration_reason(entry, outbounds)):
+        tls_entry = next(item for item in outbounds
+                         if isinstance(item, dict) and item.get("tag") == entry["detour"])
+        kind = "shadowtls"
+    tls = tls_entry.get("tls")
+    if tls is None:
+        security = "none"
+    elif not isinstance(tls, dict):
+        security = "unknown"
+    elif tls.get("enabled") is True:
+        reality = tls.get("reality")
+        security = "reality" if isinstance(reality, dict) and reality.get("enabled") is True else "tls"
+    elif tls.get("enabled") is None or tls.get("enabled") is False:
+        security = "none"
+    else:
+        security = "unknown"
+    return public_connection_metadata({"transport": kind, "security": security})

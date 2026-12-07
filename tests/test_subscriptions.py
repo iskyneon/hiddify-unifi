@@ -193,6 +193,37 @@ class SubscriptionTests(unittest.TestCase):
         self.assertNotIn("fixture-password", json.dumps(entries))
         self.assertNotIn("198.51.100.10", json.dumps(entries))
 
+    def test_metadata_distinguishes_vless_transports_without_guessing_from_names(self):
+        config = {"outbounds": [
+            {"type": "vless", "tag": "arbitrary-one", "transport": {"type": "ws", "path": "/secret"},
+             "tls": {"enabled": True, "server_name": "secret.example"}},
+            {"type": "vless", "tag": "arbitrary-two", "transport": {"type": "xhttp"},
+             "tls": {"enabled": True, "reality": {"enabled": True, "public_key": "secret-key"}}},
+            {"type": "vless", "tag": "xhttp reality name is not evidence",
+             "xray_fragment": {"secret": "not-a-transport"}},
+            {"type": "vmess", "tag": "cipher", "security": "aes-128-gcm", "transport": {"type": "grpc"}},
+        ]}
+        rows = endpoints_from_config(config)
+        self.assertEqual([(row["protocol"], row["transport"], row["security"]) for row in rows], [
+            ("vless", "ws", "tls"), ("vless", "xhttp", "reality"),
+            ("vless", "tcp", "none"), ("vmess", "grpc", "none"),
+        ])
+        self.assertNotIn("secret.example", json.dumps(rows))
+        self.assertNotIn("secret-key", json.dumps(rows))
+        self.assertNotIn("/secret", json.dumps(rows))
+
+    def test_metadata_rejects_non_enum_values_and_reads_real_shadowtls_dependency(self):
+        from hiddify_unifi.protocols import connection_metadata
+        self.assertEqual(connection_metadata({"type": "vless", "transport": {"type": "private-token"},
+                                              "tls": "private-key"}),
+                         {"transport": "unknown", "security": "unknown"})
+        self.assertEqual(connection_metadata({"type": "vless", "transport": ["ws"],
+                                              "tls": {"enabled": 1}}),
+                         {"transport": "unknown", "security": "unknown"})
+        config = json.loads((Path(__file__).parent / "fixtures/multiprotocol_subscription.json").read_bytes())
+        row = next(item for item in endpoints_from_config(config) if item["name"] == "Shadowsocks ShadowTLS")
+        self.assertEqual((row["transport"], row["security"]), ("shadowtls", "tls"))
+
     def test_core_parser_integration(self):
         core = self.root / "fake-core"
         core.write_text(
