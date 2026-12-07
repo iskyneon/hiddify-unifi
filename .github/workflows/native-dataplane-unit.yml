@@ -6,6 +6,9 @@ on:
       - ".github/workflows/native-dataplane-unit.yml"
       - "src/hiddify_unifi/native_dataplane.py"
       - "tests/test_native_dataplane.py"
+      - "src/hiddify_unifi/web_panel.py"
+      - "tests/test_web_panel.py"
+      - "web/native-panel.js"
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,4 +29,7 @@ jobs:
           PYTHONPATH=src python3 -m unittest -v tests.test_native_dataplane
           PYTHONPATH=src python3 -m unittest discover -s tests -q
           python3 -m compileall -q src/hiddify_unifi
+          node --check web/native-panel.js
+          node --check web/app.js
+          bash -n scripts/test_native_host_wg_tun.sh
           test ! -f /tmp/hiddify-unifi-generated-marker
