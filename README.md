@@ -6,7 +6,7 @@
 
 Manage subscription servers through native UniFi VPN profiles, assign routing policies, select healthy servers automatically, and monitor connection events and availability.
 
-[![release](https://img.shields.io/badge/release-0.3.1b-blue)](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.3.1b)
+[![version](https://img.shields.io/badge/version-0.3.2b-blue)](docs/releases/v0.3.2b.md)
 ![channel](https://img.shields.io/badge/channel-Beta-orange)
 ![architecture](https://img.shields.io/badge/architecture-ARM64-informational)
 
@@ -84,12 +84,12 @@ Access instructions: [Ubiquiti — Connecting to UniFi with Debug Tools & SSH](h
 In either root terminal, run this single command:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/iskyneon/hiddify-unifi/v0.3.1b/install.sh -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh
+curl -fsSL https://raw.githubusercontent.com/iskyneon/hiddify-unifi/main/install-0.3.2b.sh -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh
 ```
 
-The installer selects installation or upgrade automatically, downloads the complete precompiled ARM64 package and verifies its SHA-256 checksum. Existing native VPN IDs, WireGuard keys, subscriptions, settings and history are retained. The gateway does not need a compiler.
+The installer selects installation or upgrade automatically, downloads the checksum-pinned 0.3.2b bundle with the existing precompiled ARM64 Core and verifies it before installation. Existing native VPN IDs, WireGuard keys, subscriptions, settings and history are retained. The gateway does not need a compiler.
 
-Reload the UniFi page after updating. Open the **Settings gear** in Hiddify Client to check that the interface and backend versions match the installed release. See [Releases](https://github.com/iskyneon/hiddify-unifi/releases) and the [upcoming 0.3.2b release notes](docs/releases/v0.3.2b.md).
+Reload the UniFi page after updating. Open the **Settings gear** in Hiddify Client to check that the interface and backend versions match the installed release. See the [0.3.2b build and release notes](docs/releases/v0.3.2b.md) for the exact source, package checksums and verification scope.
 
 ### Configure a connection
 
@@ -121,7 +121,7 @@ Status updates automatically. The image above uses illustrative data rendered wi
 
 **Manual** keeps the selected server. **Automatic** checks the selected candidate pool at Connect and chooses the fastest healthy result. During operation, repeated failed checks trigger another selection. A healthy working server remains selected until recovery is needed.
 
-**In 0.3.2b (pending release)**, saving or connecting in Automatic mode starts a background operation. Its card shows the selection phase and actual candidate progress while navigation and status updates remain available. Cancel is available before configuration changes begin; Stop cancels selection for the connection before disabling it. Closing the page does not cancel accepted work.
+Saving or connecting in Automatic mode starts a background operation. Its card shows the selection phase and actual candidate progress while navigation and status updates remain available. Cancel is available before configuration changes begin; Stop cancels selection for the connection before disabling it. Closing the page does not cancel accepted work.
 
 Automatic recovery replaces the selected Core configuration while retaining the native VPN profile, WireGuard identity and PBR references. If replacement fails, the previous configuration is restored. Existing connections retain Manual after upgrading; select Automatic in **Edit** to enable recovery.
 
