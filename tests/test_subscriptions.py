@@ -10,7 +10,7 @@ from unittest.mock import patch
 from hiddify_unifi.subscriptions import (
     SubscriptionError, SubscriptionStore, check_alias, check_url,
     endpoints_from_config, parse_with_core,
-    record_revision,
+    record_revision, download_subscription, SUBSCRIPTION_USER_AGENT,
 )
 
 PROFILES = [{"id": "01", "name": "Netherlands", "protocol": "vless"}]
@@ -158,6 +158,40 @@ class SubscriptionTests(unittest.TestCase):
         self.assertEqual([x["protocol"] for x in endpoints], ["vless", "vmess"])
         with self.assertRaises(SubscriptionError):
             endpoints_from_config({"outbounds": [{"type": "direct", "tag": "direct"}]})
+
+    def test_manager_auto_gets_complete_core_format_without_changing_url(self):
+        from unittest.mock import MagicMock
+        response = MagicMock()
+        response.status = 200
+        payload = (Path(__file__).parent / "fixtures/multiprotocol_subscription.json").read_bytes()
+        response.read.return_value = payload
+        response.__enter__.return_value = response
+        with patch("hiddify_unifi.subscriptions.build_opener") as opener:
+            opener.return_value.open.return_value = response
+            url = "https://subscription.example/secret/auto?format=original"
+            self.assertEqual(download_subscription(url), payload)
+            request = opener.return_value.open.call_args.args[0]
+            self.assertEqual(request.full_url, url)
+            self.assertEqual(request.get_header("User-agent"), SUBSCRIPTION_USER_AGENT)
+            # These are the Manager's actual /auto negotiation branches:
+            # HiddifyNext receives Core JSON; generic Hiddify receives links.
+            self.assertTrue(request.get_header("User-agent").startswith("HiddifyNext/6.0.0"))
+            self.assertTrue(request.get_header("Accept").startswith("application/json"))
+
+    def test_multiprotocol_inventory_keeps_endpoints_and_explicit_limitations(self):
+        config = json.loads((Path(__file__).parent / "fixtures/multiprotocol_subscription.json").read_bytes())
+        entries = endpoints_from_config(config)
+        by_name = {entry["name"]: entry for entry in entries}
+        self.assertNotIn("Select", by_name)
+        self.assertNotIn("direct", by_name)
+        self.assertEqual(by_name["Naive unavailable"]["reason"], "core-not-included")
+        self.assertEqual(by_name["ShadowTLS transport"]["reason"], "transport-only")
+        self.assertNotIn("reason", by_name["Shadowsocks ShadowTLS"])
+        self.assertEqual(by_name["Remote WireGuard"]["protocol"], "wireguard")
+        self.assertEqual(by_name["Remote WireGuard"]["reason"], "unsupported-endpoint")
+        self.assertEqual(endpoints_from_config({"endpoints": config["endpoints"]})[0], by_name["Remote WireGuard"])
+        self.assertNotIn("fixture-password", json.dumps(entries))
+        self.assertNotIn("198.51.100.10", json.dumps(entries))
 
     def test_core_parser_integration(self):
         core = self.root / "fake-core"

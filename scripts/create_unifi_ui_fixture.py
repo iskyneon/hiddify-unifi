@@ -25,7 +25,7 @@ SETTINGS = BASE + "/react/js/settings.fixture.js"
 LAYOUT = BASE + "/react/js/settings-vpn-layout.fixture.js"
 CACHE_URL = "/proxy/network/hiddify-native/cache-loader.js"
 OWNER = "hiddify-unifi-synthetic-installer-fixture"
-VERSION = "0.3.2b"
+VERSION = "0.3.3"
 
 
 def require(condition: bool, message: str) -> None:

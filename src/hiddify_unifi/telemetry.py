@@ -7,6 +7,7 @@ No Core output, proxy credentials or subscription URLs are recorded here.
 from __future__ import annotations
 
 from contextlib import contextmanager
+import math
 import os
 from pathlib import Path
 import re
@@ -16,6 +17,8 @@ import time
 RETENTION = 48 * 3600
 MAX_EVENTS = 1000
 MAX_SEGMENTS = 600
+LATENCY_WINDOW = 300
+MAX_LATENCY_POINTS = 100
 STATES = {"online", "failover", "offline", "disabled", "unknown"}
 MESSAGES = {
     "online": "Connection is online", "failover": "Connection is online on a recovery candidate",
@@ -53,6 +56,8 @@ def _database(root):
         db.execute("CREATE TABLE IF NOT EXISTS connections (connection_id TEXT PRIMARY KEY, slot INTEGER, name TEXT, seen REAL)")
         db.execute("CREATE TABLE IF NOT EXISTS observations (id INTEGER PRIMARY KEY, connection_id TEXT, start REAL, end REAL, state TEXT)")
         db.execute("CREATE INDEX IF NOT EXISTS history_lookup ON observations(connection_id, start)")
+        db.execute("CREATE TABLE IF NOT EXISTS latency_samples (connection_id TEXT, timestamp REAL, latency_ms REAL, PRIMARY KEY(connection_id, timestamp))")
+        db.execute("CREATE INDEX IF NOT EXISTS latency_retention ON latency_samples(timestamp)")
         db.execute("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp REAL, connection_id TEXT, name TEXT, kind TEXT, message TEXT)")
         yield db
         db.commit()
@@ -65,6 +70,7 @@ def _database(root):
 
 def _prune(db, now):
     db.execute("DELETE FROM observations WHERE end < ?", (now - RETENTION,))
+    db.execute("DELETE FROM latency_samples WHERE timestamp < ?", (now - RETENTION,))
     db.execute("DELETE FROM connections WHERE seen < ?", (now - RETENTION,))
     db.execute("DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY id DESC LIMIT ?)", (MAX_EVENTS,))
 
@@ -99,6 +105,25 @@ def observed_state(record):
     return "unknown"
 
 
+def _record_latency(db, item, cid, state, now):
+    checked = item.get("health_checked")
+    valid_for = item.get("health_valid_for", 45)
+    valid_for = valid_for if type(valid_for) is int and 45 <= valid_for <= 180 else 45
+    if (type(checked) not in (int, float) or not math.isfinite(checked)
+            or not 0 <= now - checked <= valid_for):
+        return
+    value = item.get("latency_ms")
+    verified = all(item.get(key) is True for key in (
+        "healthy", "enabled", "native_available", "native_verified", "native_enabled"))
+    if (state not in ("online", "failover") or not verified
+            or type(value) not in (int, float) or not math.isfinite(value)
+            or not 0 <= value <= 300000):
+        value = None
+    # A two-second observation tick must not invent another measurement from
+    # the previous health check. Failed checks are real samples with a gap.
+    db.execute("INSERT OR IGNORE INTO latency_samples VALUES (?,?,?)", (cid, checked, value))
+
+
 def record(root, records, now=None, interval=2):
     now = time.time() if now is None else float(now)
     interval = max(1, min(10, float(interval)))
@@ -109,6 +134,7 @@ def record(root, records, now=None, interval=2):
                 continue
             cid, slot, name = identity
             state = observed_state(item)
+            _record_latency(db, item, cid, state, now)
             db.execute("INSERT INTO connections VALUES (?,?,?,?) ON CONFLICT(connection_id) DO UPDATE SET slot=excluded.slot,name=excluded.name,seen=excluded.seen", (cid, slot, name, now))
             previous = db.execute("SELECT id,start,end,state FROM observations WHERE connection_id=? ORDER BY start DESC LIMIT 1", (cid,)).fetchone()
             if previous and previous[1] > now:
@@ -157,11 +183,13 @@ def _chart_segments(segments, start, end):
     return reduced, True, resolution
 
 
-def history(root, hours=24, now=None, current=None):
+def history(root, hours=24, now=None, current=None, health_interval=10, health_timeout=8):
     if type(hours) is not int or hours not in (1, 24):
         raise ValueError("Choose 1 hour or 24 hours of history")
     end = time.time() if now is None else float(now)
     start = end - hours * 3600
+    latency_start = end - LATENCY_WINDOW
+    gap_seconds = 2 * health_interval + health_timeout
     result = []
     identities = {_identity(item)[0]: _identity(item) for item in (current or []) if _identity(item)}
     with _database(root) as db:
@@ -189,8 +217,15 @@ def history(root, hours=24, now=None, current=None):
             append(cursor, end, "unknown")
             active = totals["online"] + totals["failover"] + totals["offline"]
             segments, summarized, resolution = _chart_segments(segments, start, end)
+            latency_rows = db.execute(
+                "SELECT timestamp,latency_ms FROM latency_samples WHERE connection_id=? "
+                "AND timestamp>=? AND timestamp<=? ORDER BY timestamp DESC LIMIT ?",
+                (cid, latency_start, end, MAX_LATENCY_POINTS)).fetchall()
             result.append({"connection_id": cid, "slot": slot, "name": name, "segments": segments,
                            "summarized": summarized, "resolution_seconds": resolution,
+                           "latency": {"start": latency_start, "end": end, "gap_seconds": gap_seconds,
+                                       "points": [{"timestamp": stamp, "latency_ms": value}
+                                                  for stamp, value in reversed(latency_rows)]},
                            "availability": round(100 * (totals["online"] + totals["failover"]) / active, 2) if active else None,
                            "observed_seconds": round(sum(totals.values()) - totals["unknown"], 2)})
     return {"start": start, "end": end, "updated": end, "connections": result}

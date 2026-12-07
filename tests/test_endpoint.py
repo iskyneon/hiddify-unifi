@@ -164,6 +164,48 @@ class EndpointTests(unittest.TestCase):
         with self.assertRaises(EndpointError):
             render({"outbounds": [{"type": "direct", "tag": "direct"}]}, "0" * 16, 1, identity())
 
+    def test_manager_shadowtls_keeps_only_its_closed_transport_pair(self):
+        parsed = json.loads((Path(__file__).parent / "fixtures/multiprotocol_subscription.json").read_bytes())
+        entry = next(row for row in endpoints_from_config(parsed) if row["name"] == "Shadowsocks ShadowTLS")
+        result = render(parsed, entry["id"], 1, identity())
+        actual = json.loads(result["config"])
+        self.assertEqual([row["type"] for row in actual["outbounds"]], ["shadowsocks", "shadowtls"])
+        self.assertEqual(actual["outbounds"][0]["detour"], actual["outbounds"][1]["tag"])
+        self.assertEqual(actual["route"]["final"], actual["outbounds"][0]["tag"])
+        self.assertTrue(all(row["inet4_bind_address"] == "0.0.0.0" for row in actual["outbounds"]))
+        self.assertEqual(result["metadata"]["transport"], "shadowtls")
+        self.assertEqual(migrate_managed_config(result["config"], 1, identity()), result["config"])
+        leaf = next(row for row in parsed["outbounds"] if row.get("type") == "shadowtls")
+        for mutation in ({"type": "direct"}, {"detour": "direct"}, {"private_key_path": "/private/key"}):
+            changed = copy.deepcopy(parsed)
+            next(row for row in changed["outbounds"] if row.get("tag") == leaf["tag"]).update(mutation)
+            with self.assertRaises(EndpointError):
+                render(changed, entry["id"], 1, identity())
+        duplicate = copy.deepcopy(parsed)
+        duplicate["outbounds"].append(copy.deepcopy(leaf))
+        with self.assertRaises(EndpointError):
+            render(duplicate, entry["id"], 1, identity())
+
+    def test_proxy_specific_credentials_and_transport_are_preserved_for_each_protocol(self):
+        from hiddify_unifi.candidates import candidate_metadata
+        parsed = json.loads((Path(__file__).parent / "fixtures/multiprotocol_subscription.json").read_bytes())
+        native = None
+        for entry in endpoints_from_config(parsed):
+            if not candidate_metadata(entry)["compatible"]:
+                with self.assertRaises(EndpointError):
+                    render(parsed, entry["id"], 1, identity())
+                continue
+            with self.subTest(protocol=entry["protocol"], name=entry["name"]):
+                result = render(parsed, entry["id"], 1, identity())
+                original = next(row for row in parsed["outbounds"] if row.get("tag") == entry["name"])
+                selected = json.loads(result["config"])["outbounds"][0]
+                for field in set(original) - {"tag", "detour"}:
+                    self.assertEqual(selected[field], original[field])
+                self.assertEqual(result["metadata"]["protocol"], entry["protocol"])
+                self.assertNotIn("fixture-password", json.dumps(result["metadata"]))
+                native = native or result["native_config"]
+                self.assertEqual(result["native_config"], native)
+
     def test_saved_subscription_prepare_reads_source_and_reuses_owned_identity(self):
         parsed = source()
         with tempfile.TemporaryDirectory() as temporary:

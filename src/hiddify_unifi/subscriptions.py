@@ -19,9 +19,16 @@ from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from .protocols import configuration_reason
+
 MAX_DOWNLOAD = 1024 * 1024
 MAX_PARSE = 4 * 1024 * 1024
 ALIAS_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}\Z")
+# Manager's /auto and legacy /sub routes select the client format from UA.
+# Generic "Hiddify..." receives share links; HiddifyNext receives the complete
+# Core JSON (including protocols not expressible in that share-link subset).
+# This is the bundled Core compatibility version, not our product version.
+SUBSCRIPTION_USER_AGENT = "HiddifyNext/6.0.0 (Hiddify-UniFi; Linux arm64)"
 NON_ENDPOINT_TYPES = frozenset({
     "direct", "block", "dns", "selector", "urltest", "fallback",
     "loadbalance", "logical", "reject", "reject-drop",
@@ -93,7 +100,8 @@ class NoRedirect(HTTPRedirectHandler):
 
 def download_subscription(url: str) -> bytes:
     check_url(url)
-    req = Request(url, headers={"User-Agent": "hiddify-unifi/0.1", "Accept": "text/plain, application/json"})
+    req = Request(url, headers={"User-Agent": SUBSCRIPTION_USER_AGENT,
+                               "Accept": "application/json, text/plain;q=0.9"})
     try:
         with build_opener(NoRedirect()).open(req, timeout=15) as response:
             if response.status != 200:
@@ -108,12 +116,19 @@ def download_subscription(url: str) -> bytes:
     return content
 
 
-def endpoints_from_config(config: object) -> list[dict[str, str]]:
-    if not isinstance(config, dict) or not isinstance(config.get("outbounds"), list):
+def endpoints_from_config(config: object) -> list[dict]:
+    if not isinstance(config, dict) or not any(isinstance(config.get(key), list)
+                                             for key in ("outbounds", "endpoints")):
+        raise SubscriptionError("Core did not return a valid outbound configuration")
+    outbounds = config.get("outbounds", [])
+    if not isinstance(outbounds, list):
         raise SubscriptionError("Core did not return a valid outbound configuration")
     endpoints = []
     used = set()
-    for entry in config["outbounds"]:
+    entries = [(entry, "outbounds") for entry in outbounds]
+    if isinstance(config.get("endpoints"), list):
+        entries.extend((entry, "endpoints") for entry in config["endpoints"])
+    for entry, source in entries:
         if not isinstance(entry, dict):
             continue
         protocol = entry.get("type")
@@ -126,7 +141,13 @@ def endpoints_from_config(config: object) -> list[dict[str, str]]:
         if identity in used:
             continue
         used.add(identity)
-        endpoints.append({"id": identity, "name": tag, "protocol": protocol})
+        reason = configuration_reason(entry, outbounds, source=source)
+        metadata = {"id": identity, "name": tag, "protocol": protocol}
+        if source != "outbounds":
+            metadata["source"] = source
+        if reason:
+            metadata["reason"] = reason
+        endpoints.append(metadata)
     if not endpoints:
         raise SubscriptionError("No compatible proxy endpoints were found")
     return endpoints

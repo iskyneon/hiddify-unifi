@@ -53,6 +53,43 @@ class BetaHistoryTests(unittest.TestCase):
         self.row.update(changes)
         telemetry.record(self.root, [self.row], now=at, interval=2)
 
+    def test_latency_records_checks_once_and_keeps_failures_as_gaps(self):
+        verified = {"healthy": True, "native_available": True, "native_verified": True,
+                    "native_enabled": True, "health_checked": 1000, "latency_ms": 24.5}
+        self.observe(1000, **verified)
+        self.observe(1002)
+        self.observe(1010, health_checked=1010, healthy=False, state="offline", latency_ms=None)
+        self.observe(1020, health_checked=1020, healthy=True, state="online", latency_ms=35)
+        chart = telemetry.history(self.root, 24, now=1022, current=[self.row],
+                                  health_interval=20, health_timeout=8)["connections"][0]["latency"]
+        self.assertEqual((chart["start"], chart["end"], chart["gap_seconds"]), (722, 1022, 48))
+        self.assertEqual(chart["points"], [{"timestamp": 1000, "latency_ms": 24.5},
+                                         {"timestamp": 1010, "latency_ms": None},
+                                         {"timestamp": 1020, "latency_ms": 35}])
+        self.assertEqual(chart, telemetry.history(self.root, 1, now=1022, current=[self.row],
+                          health_interval=20, health_timeout=8)["connections"][0]["latency"])
+
+    def test_latency_rejects_stale_unverified_values_and_does_not_follow_slot_reuse(self):
+        self.observe(1000, healthy=True, native_available=True, native_verified=True,
+                     native_enabled=True, health_checked=800, latency_ms=8)
+        self.observe(1002, health_checked=1002, native_verified=False, latency_ms=10)
+        self.observe(1010, health_checked=1010, native_verified=True, latency_ms=float("nan"))
+        points = telemetry.history(self.root, 1, now=1012, current=[self.row])["connections"][0]["latency"]["points"]
+        self.assertEqual(points, [{"timestamp": 1002, "latency_ms": None},
+                                  {"timestamp": 1010, "latency_ms": None}])
+        other = {**self.row, "connection_id": "b" * 32}
+        self.assertEqual(telemetry.history(self.root, 1, now=1012, current=[other])["connections"][0]["latency"]["points"], [])
+
+    def test_latency_window_and_response_are_bounded_without_filling_missing_checks(self):
+        with telemetry._database(self.root) as db:
+            db.executemany("INSERT INTO latency_samples VALUES (?,?,?)",
+                           [(self.row["connection_id"], at, float(at % 37)) for at in range(500, 1000)])
+        chart = telemetry.history(self.root, 24, now=1000, current=[self.row])["connections"][0]["latency"]
+        self.assertEqual(len(chart["points"]), telemetry.MAX_LATENCY_POINTS)
+        self.assertEqual(chart["points"][0]["timestamp"], 900)
+        self.assertEqual(chart["points"][-1]["timestamp"], 999)
+        self.assertEqual((chart["start"], chart["end"]), (700, 1000))
+
     def test_gap_is_unknown_failover_blue_and_disabled_excluded(self):
         self.observe(1000)
         self.observe(1002)

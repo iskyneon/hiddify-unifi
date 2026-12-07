@@ -239,7 +239,9 @@ class StateProvider:
         if path == "/history":
             with locked(self.root):
                 current = records(self.root)
-            return telemetry.history(self.root, data["hours"], current=current)
+            config = settings.load(self.root)
+            return telemetry.history(self.root, data["hours"], current=current,
+                                     health_interval=config["health_interval"], health_timeout=config["health_timeout"])
         jobs = DiagnosticJobs(self.root)
         if path == "/diagnostics/start":
             return jobs.start(data["alias"], data.get("candidate_ids", []))

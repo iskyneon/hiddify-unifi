@@ -100,7 +100,7 @@ jobs:
           PYTHONPATH=src python3 scripts/test_candidate_probes.py
 
   browser:
-    name: Render both Beta interfaces in Chromium
+    name: Render both interfaces in Chromium
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -125,13 +125,13 @@ jobs:
           retention-days: 14
 
   package:
-    name: Build the Beta installer after real packet and candidate proof
+    name: Build the release installer after real packet and candidate proof
     needs: [endpoint, listener, candidates, browser]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
-      - name: Validate application and build the complete Beta package
+      - name: Validate application and build the complete release package
         run: |
           set -Eeuo pipefail
           PYTHONPATH=src python3 -m unittest discover -s tests -q
@@ -142,9 +142,9 @@ jobs:
           for script in deploy/*.sh; do bash -n "$script"; done
           python3 src/build.py
           cd dist
-          sha256sum -c hiddify-unifi-v0.3.2b.sha256
+          sha256sum -c hiddify-unifi-v0.3.3.sha256
           cd ..
-          sh dist/hiddify-unifi-v0.3.2b.run --extract "$RUNNER_TEMP/managed-product"
+          sh dist/hiddify-unifi-v0.3.3.run --extract "$RUNNER_TEMP/managed-product"
           test -x "$RUNNER_TEMP/managed-product/package/src/bin/hiddify-core"
           test -f "$RUNNER_TEMP/managed-product/package/deploy/hiddify-unifi-connections.service"
           test -f "$RUNNER_TEMP/managed-product/package/src/hiddify_unifi/connections.py"
@@ -153,7 +153,7 @@ jobs:
         with:
           name: hiddify-unifi-managed-development-${{ github.sha }}
           path: |
-            dist/hiddify-unifi-v0.3.2b.run
-            dist/hiddify-unifi-v0.3.2b.sha256
+            dist/hiddify-unifi-v0.3.3.run
+            dist/hiddify-unifi-v0.3.3.sha256
           if-no-files-found: error
           retention-days: 14

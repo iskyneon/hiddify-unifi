@@ -16,13 +16,8 @@ from typing import Callable
 from .subscriptions import (SubscriptionError, SubscriptionStore,
                             atomic_write, endpoints_from_config,
                             parse_config_with_core)
+from .protocols import PROXY_TYPES, configuration_reason
 
-# Conservative allowlist for the initial experimental dataplane. A "direct"
-# outbound is NEVER a valid choice for a Hiddify UniFi native VPN profile.
-PROXY_TYPES = frozenset({
-    "vless", "vmess", "trojan", "shadowsocks", "hysteria2",
-    "hysteria", "tuic", "naive", "mieru", "shadowtls",
-})
 MAX_CONFIG_BYTES = 2 * 1024 * 1024
 TUN_MTU = 1280
 
@@ -48,18 +43,6 @@ def slot_spec(slot: int) -> dict:
     }
 
 
-def _has_detour(value: object) -> bool:
-    if isinstance(value, dict):
-        for key, child in value.items():
-            if key == "detour" and child:
-                return True
-            if _has_detour(child):
-                return True
-    if isinstance(value, list):
-        return any(_has_detour(child) for child in value)
-    return False
-
-
 def render_core_config(parsed: object, endpoint_id: str, slot: int) -> dict:
     """Select one concrete proxy, with no inherited direct/bypass rules."""
     spec = slot_spec(slot)
@@ -73,18 +56,19 @@ def render_core_config(parsed: object, endpoint_id: str, slot: int) -> dict:
     candidate = selected[0]
     if candidate["protocol"] not in PROXY_TYPES:
         raise EngineConfigError("Protocol is not yet supported by the isolated renderer")
-    raw = parsed.get("outbounds")
+    raw = parsed.get("outbounds", [])
     matching = [o for o in raw if isinstance(o, dict) and o.get("type") == candidate["protocol"]
                 and o.get("tag") == candidate["name"]]
     if len(matching) != 1:
         raise EngineConfigError("Ambiguous endpoint identity")
+    reason = configuration_reason(matching[0], raw, source=candidate.get("source", "outbounds"))
+    if reason:
+        raise EngineConfigError("Selected endpoint configuration is not supported by the isolated renderer")
     outbound = copy.deepcopy(matching[0])
-    if _has_detour(outbound):
-        raise EngineConfigError("Chained outbound detours require a separate validation stage")
-    for field in ("bind_interface", "routing_mark", "inet4_bind_address",
-                  "inet6_bind_address"):
-        if outbound.get(field):
-            raise EngineConfigError("Endpoint overrides the isolated egress interface")
+    group = [outbound]
+    if outbound.get("detour"):
+        group.append(copy.deepcopy(next(item for item in raw
+                                       if isinstance(item, dict) and item.get("tag") == outbound["detour"])))
     # Keep only this proxy: no selectors, automatic best-server, or direct bypass.
     # Do NOT copy the source inbound, route, DNS, Clash API or experimental settings.
     return {
@@ -99,7 +83,7 @@ def render_core_config(parsed: object, endpoint_id: str, slot: int) -> dict:
             "auto_redirect": False,
             "strict_route": False,
         }],
-        "outbounds": [outbound],
+        "outbounds": group,
         "route": {"final": candidate["name"]},
     }
 

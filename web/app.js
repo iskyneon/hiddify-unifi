@@ -279,7 +279,7 @@ const HiddifyPolicies=(()=>{
  return {site,siteFromURL,id,equal,unwrap,eligibility,plan,destinations,preview,journalKey,validateJournal,journalAfterRefresh,completed,reset,run,createClient};
 })();
 // HIDDIFY_POLICIES_CORE_END
-  const API="/proxy/network/hiddify-native/api/",UI_VERSION="0.3.2b";
+  const API="/proxy/network/hiddify-native/api/",UI_VERSION="0.3.3";
   const STATES={disabled:"Stopped",stopped:"Stopped",connecting:"Connecting…",online:"Online",failover:"Failover",offline:"Offline",error:"Error",unavailable:"Unavailable",unbound:"Profile missing",creating:"Creating…",deleting:"Deleting…",conflict:"Needs attention"};
   const HISTORY_STATES={online:"Online",failover:"Failover",offline:"Offline",disabled:"Disabled",unknown:"No data"};
   const JOB_ACTIVE=["queued","running","cancelling"];
@@ -300,6 +300,26 @@ const HiddifyPolicies=(()=>{
     result.push({start:left,end:right,state:HISTORY_STATES[segment.state]?segment.state:"unknown"});cursor=right;
    }
    if(cursor<end)result.push({start:cursor,end,state:"unknown"});return result;
+  }
+  const latencyClock=stamp=>new Date(stamp*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit"});
+  function latencySeries(history,connectionId){
+   const series=history?.connections?.find(item=>item.connection_id===connectionId)?.latency;
+   if(!Number.isFinite(series?.start)||!Number.isFinite(series?.end)||series.end<=series.start)return null;
+   const seen=new Set(),samples=(Array.isArray(series.points)?series.points:[]).filter(point=>{
+    if(!Number.isFinite(point?.timestamp)||point.timestamp<series.start||point.timestamp>series.end||seen.has(point.timestamp))return false;
+    seen.add(point.timestamp);return true;
+   }).sort((a,b)=>a.timestamp-b.timestamp).slice(-100);
+   const measured=samples.filter(point=>Number.isFinite(point.latency_ms)&&point.latency_ms>=0);
+   const ceiling=Math.max(10,Math.ceil(Math.max(0,...measured.map(point=>point.latency_ms))*1.25/10)*10),points=[],runs=[];
+   let previous=null;
+   for(const sample of samples){
+    if(!Number.isFinite(sample.latency_ms)||sample.latency_ms<0){previous=null;continue}
+    const point={...sample,x:600*(sample.timestamp-series.start)/(series.end-series.start),y:45-42*sample.latency_ms/ceiling};points.push(point);
+    if(previous&&Number.isFinite(series.gap_seconds)&&series.gap_seconds>0&&sample.timestamp-previous.timestamp<=series.gap_seconds)runs.at(-1).push(point);
+    else runs.push([point]);
+    previous=point;
+   }
+   return {start:series.start,end:series.end,ceiling,points,runs};
   }
   function rankedResults(job){
    const order={healthy:0,checking:1,queued:2,failed:3,skipped:4,cancelled:5};
@@ -392,7 +412,7 @@ const HiddifyPolicies=(()=>{
     if(!fresh||!compatible())throw Error("Refresh Hiddify after completing the application update before making changes.");
     if(path.startsWith("connections/")&&!path.startsWith("connections/operation/")&&!available())throw Error("UniFi connection management is unavailable. Refresh the connection status and try again.");
   }
-  function changeExtra(patch){extra={...extra,...patch};if(active){renderExtras();controls()}}
+  function changeExtra(patch){extra={...extra,...patch};if(active){renderExtras();if("history" in patch||"historyError" in patch)renderCards();controls()}}
   function cancelExtra(key){extraReads.get(key)?.abort();extraReads.delete(key)}
   async function extraRequest(key,path,payload,onSuccess,errorKey,replace=false){
     if(!active||busy||!fresh||!compatible())return;
@@ -603,6 +623,26 @@ const HiddifyPolicies=(()=>{
     if(selectionActive(job)&&job.cancellable===true)section.append(button("Cancel selection",()=>cancelSelection(job),!fresh||!compatible()||!!connectionPending["job:"+job.job_id]));
     return section;
   }
+  function latencyView(row){
+    const series=latencySeries(extra.history,row.connection_id),current=fresh&&["online","failover"].includes(row.state)&&Number.isFinite(row.latency_ms)?row.latency_ms+" ms":"—";
+    const section=node("section",null,"latency");section.dataset.latency=row.connection_id;section.setAttribute("aria-label",row.name+" latency history");
+    const head=node("div",null,"latency-head"),label=node("span","Latency");label.title="HTTPS probe latency through the selected server. Only saved measurements are plotted.";
+    head.append(label,node("span",current,"latency-value"));section.append(head);
+    const plot=node("div",null,"latency-plot"),axis=node("div",null,"latency-y"),drawing=node("div",null,"latency-drawing");axis.setAttribute("aria-hidden","true");axis.append(node("span",series?.points.length?series.ceiling+" ms":"—"),node("span","0"));
+    const svgNode=(tag,attributes)=>{const item=document.createElementNS("http://www.w3.org/2000/svg",tag);for(const [key,value] of Object.entries(attributes||{}))item.setAttribute(key,String(value));return item};
+    const svg=svgNode("svg",{viewBox:"0 0 600 48",preserveAspectRatio:"none",role:"img","aria-label":row.name+" latency over the last 5 minutes · "+(series?.points.length||0)+" recorded measurements"});
+    for(const y of [3,45])svg.append(svgNode("line",{class:"latency-grid",x1:0,x2:600,y1:y,y2:y,"vector-effect":"non-scaling-stroke"}));
+    for(const [index,run] of (series?.runs||[]).filter(run=>run.length>1).entries()){
+      const points=run.map(point=>point.x+","+point.y).join(" ");
+      svg.append(svgNode("polygon",{class:"latency-area",points:run[0].x+",45 "+points+" "+run.at(-1).x+",45"}),svgNode("polyline",{class:"latency-line","data-latency-line":index,points,"vector-effect":"non-scaling-stroke"}));
+    }
+    for(const point of series?.points||[]){
+      const circle=svgNode("circle",{class:"latency-point",cx:point.x,cy:point.y,r:2,"data-latency-timestamp":point.timestamp,"data-latency-value":point.latency_ms}),title=svgNode("title");title.textContent=point.latency_ms+" ms · "+timeText(point.timestamp);circle.append(title);svg.append(circle);
+    }
+    drawing.append(svg);if(!series?.points.length)drawing.append(node("span","No latency measurements yet.","latency-empty"));plot.append(axis,drawing);section.append(plot);
+    const foot=node("div",null,"latency-foot");foot.append(node("span",series?latencyClock(series.start):"—"),node("span",extra.historyError||!fresh?"Updates unavailable":"Last 5 minutes"),node("span",series?latencyClock(series.end):"—"));section.append(foot);
+    return section;
+  }
   function renderCards(){
     const container=$("connection-cards"),focused=document.activeElement?.id;
     container.replaceChildren();
@@ -611,7 +651,7 @@ const HiddifyPolicies=(()=>{
       const card=node("article",null,"card");card.dataset.connection=String(row.slot);
       const head=node("div",null,"card-head");head.append(node("h2",row.name),node("span",fresh?STATES[row.state]||"Unavailable":"Unavailable","status "+(fresh?row.state:"unavailable")));
       card.append(head,facts([["Server",row.endpoint_name||"Unavailable"],["Subscription",displaySubscription(subscriptions().find(item=>item.alias===row.alias)||{alias:row.alias})],["Selection",row.selection_mode==="automatic"?"Automatic"+(row.failover_state&&row.failover_state!=="idle"?" · "+row.failover_state:""):"Manual"],
-        ["Public IP",fresh&&["online","failover"].includes(row.state)?row.public_ip||"—":"—"],["Latency",fresh&&["online","failover"].includes(row.state)&&Number.isFinite(row.latency_ms)?row.latency_ms+" ms":"—"]]));
+        ["Public IP",fresh&&["online","failover"].includes(row.state)?row.public_ip||"—":"—"]]),latencyView(row));
       if(row.message)card.append(node("p",message({message:row.message}),"muted"));
       if(selectionMatches(connectionJob,row))card.append(selectionView(connectionJob));
       if(connectionPending[row.connection_id])card.append(node("p",connectionPending[row.connection_id].label,"muted"));

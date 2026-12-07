@@ -1,0 +1,26 @@
+{
+  "outbounds": [
+    {"type":"selector","tag":"Select","outbounds":["VLESS","VMess","Trojan","Shadowsocks","Hysteria","Hysteria2","TUIC","Mieru","HTTP","SOCKS","SSH","AnyTLS","Snell4","Snell6","Shadowsocks ShadowTLS"]},
+    {"type":"direct","tag":"direct"},
+    {"type":"vless","tag":"VLESS","server":"198.51.100.10","server_port":443,"uuid":"11111111-1111-4111-8111-111111111111","tls":{"enabled":true,"server_name":"example.org"},"transport":{"type":"ws","path":"/fixture-ws"}},
+    {"type":"vmess","tag":"VMess","server":"198.51.100.10","server_port":443,"uuid":"11111111-1111-4111-8111-111111111111","security":"auto","transport":{"type":"grpc","service_name":"fixture"}},
+    {"type":"trojan","tag":"Trojan","server":"198.51.100.10","server_port":443,"password":"fixture-password","tls":{"enabled":true,"server_name":"example.org"}},
+    {"type":"shadowsocks","tag":"Shadowsocks","server":"198.51.100.10","server_port":443,"method":"aes-128-gcm","password":"fixture-password"},
+    {"type":"hysteria","tag":"Hysteria","server":"198.51.100.10","server_port":443,"auth_str":"fixture-password","up_mbps":10,"down_mbps":10,"tls":{"enabled":true,"server_name":"example.org"}},
+    {"type":"hysteria2","tag":"Hysteria2","server":"198.51.100.10","server_port":443,"password":"fixture-password","tls":{"enabled":true,"server_name":"example.org"}},
+    {"type":"tuic","tag":"TUIC","server":"198.51.100.10","server_port":443,"uuid":"11111111-1111-4111-8111-111111111111","password":"fixture-password","tls":{"enabled":true,"server_name":"example.org"}},
+    {"type":"mieru","tag":"Mieru","server":"198.51.100.10","username":"fixture-user","password":"fixture-password","portBindings":[{"port":443,"protocol":"TCP"}],"multiplexing":"MULTIPLEXING_LOW","handshake_mode":"HANDSHAKE_STANDARD"},
+    {"type":"http","tag":"HTTP","server":"198.51.100.10","server_port":443,"username":"fixture-user","password":"fixture-password","tls":{"enabled":true,"server_name":"example.org"}},
+    {"type":"socks","tag":"SOCKS","server":"198.51.100.10","server_port":1080,"version":"5","username":"fixture-user","password":"fixture-password"},
+    {"type":"ssh","tag":"SSH","server":"198.51.100.10","server_port":22,"user":"fixture-user","password":"fixture-password"},
+    {"type":"anytls","tag":"AnyTLS","server":"198.51.100.10","server_port":443,"password":"fixture-password","tls":{"enabled":true,"server_name":"example.org"}},
+    {"type":"snell","tag":"Snell4","server":"198.51.100.10","server_port":443,"psk":"fixture-password","version":4},
+    {"type":"snell","tag":"Snell6","server":"198.51.100.10","server_port":443,"psk":"fixture-password","version":6},
+    {"type":"shadowsocks","tag":"Shadowsocks ShadowTLS","server":"198.51.100.10","server_port":443,"method":"aes-128-gcm","password":"fixture-password","detour":"ShadowTLS transport"},
+    {"type":"shadowtls","tag":"ShadowTLS transport","server":"198.51.100.10","server_port":443,"version":3,"password":"fixture-password","tls":{"enabled":true,"server_name":"example.org"}},
+    {"type":"naive","tag":"Naive unavailable","server":"198.51.100.10","server_port":443,"username":"fixture-user","password":"fixture-password","tls":{"enabled":true,"server_name":"example.org"}}
+  ],
+  "endpoints":[{"type":"wireguard","tag":"Remote WireGuard","system":false,"address":["10.254.249.2/32"],"private_key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=","peers":[{"address":"198.51.100.10","port":51820,"public_key":"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=","allowed_ips":["0.0.0.0/0"]}]}],
+  "route":{"final":"direct"},
+  "inbounds":[{"type":"mixed","listen":"0.0.0.0","listen_port":9999}]
+}

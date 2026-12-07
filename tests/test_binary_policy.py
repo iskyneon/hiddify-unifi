@@ -59,9 +59,14 @@ class BinaryBuildPolicyTests(unittest.TestCase):
         self.assertIn("sha256sum", workflow)
         product = (ROOT / ".github/workflows/release.yml").read_text()
         self.assertIn("src/bin/hiddify-core", product)
-        self.assertIn("git add -f src/bin/hiddify-core", product)
         self.assertIn("src/build.py", product)
-        self.assertIn("gh release create", product)
+        self.assertIn("contents: read", product)
+        self.assertNotIn("git push", product)
+        self.assertNotIn("gh release create", product)
+        publisher = (ROOT / ".github/workflows/publish-managed-installer.yml").read_text()
+        self.assertIn("gh release create", publisher)
+        self.assertIn("ARTIFACT_SHA256", publisher)
+        self.assertIn('git diff --exit-code "$SOURCE_SHA" "$GITHUB_SHA"', publisher)
 
 
 if __name__ == "__main__":
