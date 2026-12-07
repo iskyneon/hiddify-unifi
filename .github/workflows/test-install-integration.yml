@@ -56,6 +56,12 @@ jobs:
           [ "$1" = "-t" ] || exit 1
           exit 0
           SH
+          cat > "$RUNNER_TEMP/fake-bin/ubios-udapi-client" <<'SH'
+          #!/bin/sh
+          # Disposable simulated UniFi: empty native WireGuard client list.
+          printf '[]\n'
+          SH
+          chmod 755 "$RUNNER_TEMP/fake-bin/ubios-udapi-client"
           chmod 755 "$RUNNER_TEMP/fake-bin/systemctl" "$RUNNER_TEMP/fake-bin/nginx"
           echo "MOCK_PATH=$RUNNER_TEMP/fake-bin:$PATH" >> "$GITHUB_ENV"
       - name: Install bundled Core and web before the release is published
