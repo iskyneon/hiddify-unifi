@@ -17,6 +17,8 @@ from .engine import EngineConfigError, stage_engine_config, slot_spec
 from .routing import RouteGuard, RouteGuardError
 from .bridge import BridgeError, stage_bridge
 from .binding import BindingError, check_binding
+from .client_runtime import ClientError
+from .connections import ConnectionError
 
 
 def doctor(core: str) -> dict:
@@ -146,21 +148,27 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     print("Warning: --url exposes the subscription in shell history", file=sys.stderr)
                     url = args.url
-                result = store.add(args.alias, url)
+                from .client_runtime import _lock
+                with _lock(Path(args.home)):
+                    result = store.add(args.alias, url)
             elif args.action == "refresh":
-                result = store.refresh(args.alias)
+                from .client_runtime import _lock
+                with _lock(Path(args.home)):
+                    result = store.refresh(args.alias)
             elif args.action == "show":
                 result = store.show(args.alias)
             elif args.action == "list":
                 result = store.list()
             elif args.action == "remove":
-                store.remove(args.alias)
+                from .client_runtime import TestClient
+                from .subscriptions import record_revision
+                TestClient(args.home, core=args.core).delete_subscription(args.alias, record_revision(store.show(args.alias)))
                 result = {"removed": args.alias}
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
-    except (SubscriptionError, NamespaceError, NativeInventoryError, EngineConfigError, RouteGuardError, BridgeError, BindingError, OSError) as exc:
+    except (SubscriptionError, NamespaceError, NativeInventoryError, EngineConfigError, RouteGuardError, BridgeError, BindingError, ClientError, ConnectionError, OSError) as exc:
         # Never print an upstream exception chain or the secret URL.
-        if isinstance(exc, (SubscriptionError, NamespaceError, NativeInventoryError, EngineConfigError, RouteGuardError, BridgeError, BindingError)):
+        if isinstance(exc, (SubscriptionError, NamespaceError, NativeInventoryError, EngineConfigError, RouteGuardError, BridgeError, BindingError, ClientError, ConnectionError)):
             print("Error: " + str(exc), file=sys.stderr)
         else:
             print("Error: Unable to access local configuration", file=sys.stderr)

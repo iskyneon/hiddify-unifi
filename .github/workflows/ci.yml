@@ -28,6 +28,9 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Validate panel JavaScript, installer and read-only preflight
         run: |
+          python3 scripts/sync_policy_core.py --check
+          node --check web/policies-core.js
+          node scripts/test_policies_core.js
           node --check web/app.js
           node --check web/native-panel.js
           node scripts/test_standalone_ui.js

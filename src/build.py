@@ -9,9 +9,11 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tarfile
 
-VERSION = "0.1.0-alpha.6-dev.1"
+VERSION = "0.3.1b"
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "dist"
 BINARY = ROOT / "src/bin/hiddify-core"
@@ -49,6 +51,7 @@ def tar_payload() -> bytes:
 
 
 def build():
+    subprocess.run([sys.executable, str(ROOT / "scripts/sync_policy_core.py"), "--check"], check=True)
     verify_binary()
     OUT.mkdir(exist_ok=True)
     data = tar_payload()

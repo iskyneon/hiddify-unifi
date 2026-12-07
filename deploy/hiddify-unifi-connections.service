@@ -13,7 +13,7 @@ Environment=PYTHONPATH=/opt/hiddify-unifi/lib
 ExecStart=/usr/bin/python3 -m hiddify_unifi.connection_runtime --root /data/hiddify-native
 Restart=on-failure
 RestartSec=5
-TimeoutStopSec=20
+TimeoutStopSec=45
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
@@ -23,7 +23,9 @@ ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 ReadWritePaths=/data/hiddify-native
-MemoryMax=192M
+# At most two temporary candidate Core processes share this service's cgroup.
+# This is a ceiling, not a reservation; live connection Cores have own units.
+MemoryMax=1024M
 
 [Install]
 WantedBy=multi-user.target

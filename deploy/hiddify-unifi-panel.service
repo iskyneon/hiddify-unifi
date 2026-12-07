@@ -24,7 +24,8 @@ ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 ReadWritePaths=/run/hiddify-unifi-panel /data/hiddify-native
-MemoryMax=128M
+# Explicit automatic Connect can probe up to two temporary Core processes.
+MemoryMax=1024M
 
 [Install]
 WantedBy=multi-user.target

@@ -1,0 +1,118 @@
+name: Publish verified Hiddify Beta one-command installer
+
+on:
+  push:
+    branches: [managed-native-connections]
+    paths:
+      - .github/workflows/publish-managed-installer.yml
+      - install.sh
+      - scripts/test_public_managed_installer.sh
+      - docs/releases/v0.3.1b.md
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: publish-hiddify-beta-0-3-1b
+  cancel-in-progress: false
+
+env:
+  PRODUCT_TAG: v0.3.1b
+  SOURCE_SHA: 45ac5561514dc596b256770c85e75ff4f086a61e
+  SOURCE_RUN: "47897603114"
+  SOURCE_ARTIFACT: "16095332083"
+  ARTIFACT_SHA256: 52b7b27e412a5cf91df3e2c179547f2f8cef69ed6205b19680aa3004ceca5bf5
+  BUNDLE: hiddify-unifi-v0.3.1b.run
+  CHECKSUM: hiddify-unifi-v0.3.1b.sha256
+
+jobs:
+  publish:
+    name: Promote the exact verified installer to a public prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Verify the tested source and immutable artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" > "$RUNNER_TEMP/source-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT" > "$RUNNER_TEMP/source-artifact.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TEMP'])
+          run = json.loads((root / 'source-run.json').read_text())
+          artifact = json.loads((root / 'source-artifact.json').read_text())
+          assert run['status'] == 'completed' and run['conclusion'] == 'success'
+          assert run['head_sha'] == os.environ['SOURCE_SHA']
+          assert artifact['id'] == int(os.environ['SOURCE_ARTIFACT']) and not artifact['expired']
+          assert artifact['workflow_run']['id'] == int(os.environ['SOURCE_RUN'])
+          assert artifact['workflow_run']['head_sha'] == os.environ['SOURCE_SHA']
+          assert artifact['name'] == 'hiddify-unifi-managed-development-' + os.environ['SOURCE_SHA']
+          assert artifact['digest'] == 'sha256:' + os.environ['ARTIFACT_SHA256']
+          print('PASS: artifact belongs to the successful listener, policy-routed WS/XHTTP, candidate, browser and package run')
+          PY
+          git diff --exit-code "$SOURCE_SHA" "$GITHUB_SHA" -- \
+            src/hiddify_unifi src/bin deploy web src/build.py scripts/product_loader.sh.in scripts/sync_policy_core.py
+          echo "PASS: runtime and packaging inputs are unchanged from the tested build"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT/zip" > "$RUNNER_TEMP/verified-artifact.zip"
+          printf '%s  %s\n' "$ARTIFACT_SHA256" "$RUNNER_TEMP/verified-artifact.zip" | sha256sum -c -
+          python3 - <<'PY'
+          import os, zipfile
+          from pathlib import Path
+          with zipfile.ZipFile(Path(os.environ['RUNNER_TEMP']) / 'verified-artifact.zip') as archive:
+              assert set(archive.namelist()) == {os.environ['BUNDLE'], os.environ['CHECKSUM']}
+              archive.extractall('dist')
+          checksum = Path('dist', os.environ['CHECKSUM']).read_text().splitlines()
+          assert len(checksum) == 1 and checksum[0].split()[1] == os.environ['BUNDLE']
+          PY
+          cd dist
+          sha256sum -c "$CHECKSUM"
+      - name: Publish the complete package and version-pinned bootstrap
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          sh -n install.sh
+          bash -n scripts/test_public_managed_installer.sh
+          if gh release view "$PRODUCT_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            mkdir -p "$RUNNER_TEMP/existing-release"
+            gh release download "$PRODUCT_TAG" --repo "$GITHUB_REPOSITORY" \
+              --dir "$RUNNER_TEMP/existing-release" \
+              --pattern "$BUNDLE" --pattern "$CHECKSUM" --pattern install.sh
+            cmp "dist/$BUNDLE" "$RUNNER_TEMP/existing-release/$BUNDLE"
+            cmp "dist/$CHECKSUM" "$RUNNER_TEMP/existing-release/$CHECKSUM"
+            cmp install.sh "$RUNNER_TEMP/existing-release/install.sh"
+            curl -fsSL --retry 4 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$PRODUCT_TAG/install.sh" \
+              -o "$RUNNER_TEMP/tagged-install.sh"
+            cmp install.sh "$RUNNER_TEMP/tagged-install.sh"
+            echo "PASS: existing published assets and tagged bootstrap are identical; nothing overwritten"
+          else
+            gh release create "$PRODUCT_TAG" "dist/$BUNDLE" "dist/$CHECKSUM" install.sh \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Hiddify UniFi $PRODUCT_TAG" \
+              --notes-file "docs/releases/$PRODUCT_TAG.md" --prerelease --latest=false
+          fi
+
+  public-install:
+    name: Install and auto-upgrade using the anonymous public one-command bootstrap
+    needs: publish
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install disposable runner dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wireguard-tools
+      - name: Verify actual public download, automatic install and upgrade, and removal
+        run: bash scripts/test_public_managed_installer.sh

@@ -26,7 +26,11 @@ Linux networking experiments did not establish product behavior.
 | Change server | Stable native identity | No ordinary lifecycle | Stable ID/keys; failed-edit rollback |
 | Remove | Refuse policy dependencies; wait for removal | Disabled rollback leaves staged files | Refuse dependencies; wait for removal |
 | Boot | Persistent connection manager | Panel/UI recovery only | Saved enabled connection reconciliation |
-| Failover/stats | Implemented | Not implemented | Not implemented in this change |
+| Policy management | Native table, five bulk actions, review/apply and recovery journal | Disabled pilot only | Same five-action native workflow in dev.3 |
+| Candidate selection/recovery | Primary/backup health management | Not implemented | Beta HTTPS candidate ranking and local-only automatic recovery |
+| Events/Health Check | Bounded events and observed timeline | Not implemented | Beta sanitized events and 1h/24h observed timeline |
+| Settings | Version information and mutable options | Not implemented | Beta About, health URL/timing and recovery controls |
+| Traffic accounting | Interface counters/monthly totals | Not implemented | Not included in Beta0.3.1b |
 
 Reference source: Amnezia `src/service.py` (`Connection`, `Manager`),
 `src/panel_common.py` (`UniFi.save/profile/delete`), `src/panel-module.js`.
@@ -53,6 +57,18 @@ a separate HostPort. The packet proof checks these properties with real sockets.
 
 ## Gateway acceptance boundary
 
+The operator confirmed that dev.2 reached Online on SkyHome (UDM Pro,
+UniFi OS 6.0.19 / Network 11.1.61). A six-second missing-peer interval during
+Connect was reproduced and now displays Connecting while the exact owned
+enabled Network API profile is present. It does not relax the Online checks.
+
+The dev.3 policy editor follows the reference's `pbrPlan`, `pbrRun` and
+`Policies` workflow. It reads native Traffic Routes through the administrator's
+same-origin UniFi session, preserves complete rules except for the selected
+field, and verifies each write. Native and standalone panels embed the same
+controller. New policy creation and arbitrary matching-condition editing are
+outside this table, just as in the Amnezia reference.
+
 A listener, an enabled native object and a successful remote health probe are
 separate facts. The UI does not invent a native handshake or claim a selected
 LAN passed traffic based on a localhost proxy check.
@@ -72,4 +88,9 @@ The target gateway acceptance run must establish:
    resume the observed enabled state.
 8. Deletion refuses policy references and never removes a foreign profile.
 
-Failover, traffic accounting and event history remain explicit follow-up scope.
+Beta0.3.1b adds automatic selection/recovery, observed state history and Events.
+It reuses the interaction model, while candidate checks establish HTTPS through
+the selected proxy instead of assuming protocol-independent ICMP reachability.
+Two isolated temporary Core processes at most scan candidates. Recovery keeps
+the native identity and policy references and never calls the native API from
+the background daemon. Traffic accounting remains separate follow-up scope.

@@ -195,7 +195,7 @@ binary, target = map(Path, sys.argv[1:])
 info = {"schema": 1, "owner": "hiddify-unifi-test",
         "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "distribution": "iskyneon/hiddify-unifi",
-        "release": "v0.1.0-alpha.6-dev.1",
+        "release": "v0.3.1b",
         "source_sha": "e2975bc3daf6a7571623637deebd9beb54fcfaba"}
 target.write_text(json.dumps(info, sort_keys=True) + "\n")
 target.chmod(0o600)
@@ -217,6 +217,11 @@ for unit in "$MANAGER" "$CONNECTION_UNIT"; do
 done
 install -d -m 0700 "$STATE/managed"
 PYTHONPATH="$PACKAGE/lib" python3 -m compileall -q "$PACKAGE/lib/hiddify_unifi"
+# Controllers and slot engines are stopped, and fd 7 still holds their shared
+# metadata lock. Upgrade only verified saved configurations; preserve their
+# native identity and use the existing journal for interrupted-write recovery.
+PYTHONPATH="$PACKAGE/lib" python3 -m hiddify_unifi.connection_migration \
+  --root "$STATE" --lock-fd 7
 systemctl daemon-reload
 systemctl enable --now "$MANAGER"
 systemctl is-active --quiet "$MANAGER"
@@ -227,7 +232,7 @@ systemctl start "$TIMER"
 PYTHONPATH="$PACKAGE/lib" python3 -m hiddify_unifi.native_ui_sync --sync
 CHANGED=0
 QUIESCED=0
-echo "Hiddify UniFi v0.1.0-alpha.6-dev.1 product upgraded successfully."
+echo "Hiddify UniFi v0.3.1b product upgraded successfully."
 echo "Core, subscriptions UI and control API updated together."
 echo "Existing UniFi VPN/PBR objects, WAN routes and AmneziaWG tunnels preserved."
 echo "Saved enabled connections resume automatically. Reload the Hiddify page."
