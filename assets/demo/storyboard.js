@@ -52,11 +52,16 @@
       const previousJob = window.HiddifyDemo.diagnosticJob?.job_id;
       await click("Test servers");
       await wait(() => window.HiddifyDemo.diagnosticJob?.job_id !== previousJob, "new diagnostic job");
+      const status = () => [...document.querySelectorAll(".hid-feedback")].map(node => node.textContent).join(" ");
+      await wait(() => /Waiting to test servers|Testing servers/.test(status()), "new job shown in the panel");
       if (scene === "diagnostics") window.HiddifyDemo.completeDiagnostics();
-      else window.HiddifyDemo.scene.diagnosticPhase = "running";
+      else {
+        window.HiddifyDemo.advance(1700);
+        window.HiddifyDemo.scene.diagnosticPhase = "running";
+      }
       await wait(() => document.querySelectorAll("[data-result]").length >= 6, "diagnostic rows");
-      if (scene === "diagnostics") await wait(() => document.body.textContent.includes("HTTPS tests complete."), "finished diagnostic results");
-      else await wait(() => document.body.textContent.includes("Testing servers"), "checks in progress");
+      if (scene === "diagnostics") await wait(() => status().includes("HTTPS tests complete."), "finished diagnostic results");
+      else await wait(() => status().includes("Testing servers"), "checks in progress");
     } else if (scene === "policies") {
       await tab("Policies");
       await wait(() => document.querySelectorAll("[data-policy]").length >= 4, "native policies");
