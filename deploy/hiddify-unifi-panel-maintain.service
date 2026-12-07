@@ -1,7 +1,9 @@
 [Unit]
-Description=Maintain read-only Hiddify UniFi nginx routes after UniFi regenerates configuration
+Description=Maintain Hiddify native UniFi interface and authenticated panel routes
 After=nginx.service unifi-core.service
 [Service]
 Type=oneshot
 User=root
-ExecStart=/usr/bin/python3 /opt/hiddify-unifi/lib/hiddify_unifi/panel_routes.py --sync
+Environment=PYTHONPATH=/opt/hiddify-unifi/lib
+ExecStart=/usr/bin/python3 -m hiddify_unifi.native_maintenance
+

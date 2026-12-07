@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 import tarfile
 
-VERSION = "0.1.0-alpha.4"
+VERSION = "0.1.0-alpha.5"
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "dist"
 BINARY = ROOT / "src/bin/hiddify-core"
@@ -70,3 +70,4 @@ def build():
 
 if __name__ == "__main__":
     build()
+

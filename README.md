@@ -1,4 +1,22 @@
-## Experimental native UniFi VPN/PBR pilot (alpha.4)
+## Native interface update fix (alpha.5)
+
+Hiddify installs and updates its own native UniFi interface. **Amnezia UniFi is
+not required.** Generated and served assets are verified after installation.
+If AmneziaWG already owns the interface patches, Hiddify cooperates with its
+compositor to preserve both tabs.
+Previously, alpha.4 staged the new JavaScript but an already installed native
+tab could continue showing the older embedded copy. A registered Hiddify route
+alone did not prove the module had been updated.
+
+The native panel displays its UI and backend versions and opens **UniFi
+Integration**. The standalone page also supports the complete disabled-object
+workflow. LAN selection is explicit, and changing a preview invalidates its
+confirmation. Network API identifiers accept both ObjectId and UUID formats.
+
+An upgrade does not create a VPN Client by itself. Complete the flow below to
+create a profile visible in the native **Settings → VPN → VPN Client** list.
+
+## Experimental native UniFi VPN/PBR pilot
 
 This release includes a **disabled-only** native UniFi integration flow in
 **Settings → VPN → Hiddify Client → UniFi Integration**. Administrators may:
@@ -24,10 +42,12 @@ WS and XHTTP real WG → TUN → remote HTTPS + UDP DNS have passed
 The on-gateway firewall interaction, real native VPN enable/disable, PBR
 activation and reliable runtime recovery still need hardware verification.
 
-Rebuilding the native UniFi JavaScript module requires AWG's single-owner
-UI composer, currently in Amnezia UniFi v0.5.1. To view alpha.4's added
-native UI tab, re-run the Amnezia UniFi installer after updating Hiddify,
-preferably in a maintenance window.
+On a gateway without AmneziaWG, Hiddify owns its generated UI assets, backups,
+cache invalidation and periodic maintenance. When a compatible AmneziaWG
+compositor already owns the vendor assets, Hiddify invokes that shared owner
+under its locks. This coexistence path does not restart AmneziaWG tunnels.
+An incomplete or incompatible existing patch causes an explicit error before
+unknown files are overwritten.
 
 # Hiddify UniFi
 
@@ -46,26 +66,24 @@ A functional, hardened on-gateway Core service now supports subscription
 import, manual endpoint selection, Connect, Disconnect and real HTTPS probes
 through a localhost-only SOCKS5/HTTP proxy. These same operations are exposed
 in the authenticated UniFi companion panel. **Gateway LAN routing via native
-UniFi VPN Client / PBR is not enabled.** No production UDM Pro has yet been
-used to verify the one-command test installation.
+UniFi VPN Client / PBR is not enabled.** Native object creation and traffic
+forwarding still require physical UDM Pro validation.
 
-## Native UniFi Network integration (AmneziaWG-cooperative)
+## Native UniFi Network integration
 
-**Hiddify UniFi v0.1.0-alpha.4** includes its own React module,
+**Hiddify UniFi v0.1.0-alpha.5** includes its own React module,
 [web/native-panel.js](web/native-panel.js), with native UniFi controls.
-The module is staged in private Hiddify-owned storage and never writes
-vendor JS or AmneziaWG-owned patched assets.
+The module is staged in private Hiddify-owned storage. Hiddify's own structural
+adapter installs the native card and route, preserves verified original assets,
+and refuses unfamiliar UI structures.
 
-**Amnezia UniFi v0.5.1** now supports composing this optional
-checksum-verified module alongside its own settings tab with **one owner of
-the UI patch**. To enable the native tab on a gateway already running
-AmneziaWG v0.5.0, upgrade Hiddify to alpha.2 first; then upgrade
-AmneziaWG to v0.5.1. Without the extension, AWG's UI stays unchanged.
+**Optional coexistence:** an already installed **Amnezia UniFi v0.5.1** supports
+composing Hiddify's checksum-verified module alongside its own settings tab.
+Hiddify uses that existing owner to avoid conflicting patches. A gateway with
+no Amnezia installation uses the independent Hiddify adapter automatically.
 
 The native Hiddify tab is located at:
 `UniFi Network → Settings → VPN → Hiddify Client`.
-AmneziaWG's own upgrade may briefly restart its VPN services;
-avoid doing it during important traffic.
 
 **Scope:** real subscriptions, Connect/Disconnect and HTTPS 204 through
 a local-only Hiddify proxy. Transparent LAN PBR is not active in this test
@@ -78,7 +96,7 @@ process failure still needs on-device verification.
 The one-command bootstrap is [install.sh](install.sh).
 Like `amnezia-unifi`, our ARM64 binary is committed to
 [src/bin/hiddify-core](src/bin/hiddify-core), and the complete product
-is published as **[Hiddify UniFi v0.1.0-alpha.4](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.4)**.
+is published as **[Hiddify UniFi v0.1.0-alpha.5](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.5)**.
 The installer downloads one verified `.run` containing the precompiled Core,
 Python backend, HTML/CSS/JS panel and systemd services. It installs a hardened
 systemd service and the authenticated UniFi companion web panel. The client
@@ -102,9 +120,19 @@ After installation open `https://YOUR-UNIFI-GATEWAY/proxy/network/hiddify-native
 in an authenticated UniFi administrator session:
 
 1. **Subscriptions → Add a subscription** (paste the private HTTPS URL).
-2. **VPN Client → choose subscription and endpoint → Connect**.
+2. **Local proxy test → choose subscription and endpoint → Connect** (or
+   **Connections → Start local proxy** in the native panel).
 3. Press **Test HTTPS**. A pass means HTTPS 204 was reached via the selected proxy.
 4. Press **Disconnect** to stop Core.
+
+To create the native UniFi VPN Client, open **UniFi Integration** instead:
+
+1. Select the saved subscription and server, then stage the private configuration.
+2. Enter a profile name and explicitly select one LAN for the disabled PBR.
+3. Preview the changes, check the confirmation, and create the disabled VPN Client
+   and PBR. The result must be `ready-disabled` with verified objects.
+4. Open **Settings → VPN → VPN Client** to inspect the new profile. Activation
+   and LAN traffic forwarding remain unavailable in this release.
 
 The GitHub Actions subscription secret is **not** automatically copied to
 the gateway. You must import your own subscription once through the UI.
@@ -137,18 +165,16 @@ Remove test client + web UI (preserves subscriptions and AmneziaWG):
 bash /tmp/hiddify-install.sh --remove-test
 ```
 
-**Important:** this is a working *on-gateway proxy client* test, not yet
-a transparent LAN VPN. Native Settings → VPN registration and policy routing
-are still pending. See [functional test guide](docs/functional-test.md).
+The local proxy test and disabled native object provisioning are separate
+operations. Transparent LAN routing still requires gateway validation.
+See [functional test guide](docs/functional-test.md).
 
 ## Planned features
 
-- Dedicated Hiddify Client page in UniFi Network > Settings > VPN.
-- Hiddify Manager subscriptions, endpoint selection, updates and metadata.
-- VLESS, WebSocket, XHTTP, REALITY and other supported Hiddify Core transports.
-- Independent connections, native UniFi policy routing and kill switch.
-- Health Check, failover, statistics and events.
-- Coexistence with [Amnezia UniFi](https://github.com/iskyneon/amnezia-unifi).
+- Verified native VPN/PBR activation and traffic forwarding on the gateway.
+- Multiple independent running connections.
+- Health checks, failover, statistics and events.
+- Automatic runtime recovery verified on physical UniFi hardware.
 
 Actual protocol and hardware support must be verified; this is a roadmap.
 
@@ -171,15 +197,15 @@ Actual protocol and hardware support must be verified; this is a roadmap.
 | **Live remote HTTPS and UDP DNS over WG → TUN** | **Verified on separate Linux ARM64 runners: VLESS WS, XHTTP, HTTP** |
 | **Crash fail-closed with working namespace WAN** | **Verified for all three transports on CI** |
 | Native UniFi profile cryptographic identity check | Implemented read-only; hardware pending |
-| Native VPN Client + PBR create (disabled only) | **Implemented in control module; 100% mocked UniFi API tests** |
+| Native VPN Client + PBR create (disabled only) | **Implemented in authenticated UI and control module; mocked UniFi API tests** |
 | Scoped conflict check and rollback journal | **Implemented and tested; hardware pending** |
 | Functional localhost Core test client (SOCKS5/HTTP) | **Implemented; live import/connect/HTTPS/stop passed ARM64 CI** |
 | Web UI subscription import, endpoint selection, Connect/Disconnect/Test | **Implemented; UDM Pro hardware pending** |
 | Authenticated UniFi companion panel | **Implemented and CI-tested; on-device pending** |
 | LAN-specific VPN/PBR preview endpoint | **Implemented without gateway mutation** |
 | AWG-safe nginx route composition and rollback | **Implemented and tested; on-device pending** |
-| One-command complete test client + web UI .run release | **GitHub Actions build and bundled upgrade cycle tested; UDM Pro upgrade pending** |
-| Native Settings → VPN menu entry | Not installed; requires AWG-compatible compositor |
+| One-command complete test client + web UI .run release | **GitHub Actions build and bundled upgrade cycle tested; alpha.5 physical verification pending** |
+| Native Settings → VPN menu entry | Independent Hiddify adapter; optional shared-owner coexistence |
 | Production gateway egress and PBR activation | Not implemented |
 | Production installer / release | Not implemented |
 
@@ -193,27 +219,26 @@ The [native UniFi pilot](docs/native-unifi-pilot.md) adds:
 - Private transaction journal and reverse-order, identity-checked rollback.
 - Refusal to modify Amnezia UniFi objects or enable all-client routing.
 
-All writes are exercised only with a simulated API in CI. The module is **not**
-called from the command line and must only be integrated with a locally
-authenticated administrator panel after on-device compatibility checks.
+CI exercises these writes with a simulated Network API. The installed local
+administrator panel exposes this disabled-only flow with explicit confirmation;
+the installer itself creates no native VPN/PBR objects.
 
-## Read-only UniFi companion panel
+## Authenticated UniFi companion panel
 
 The authenticated [web panel](docs/functional-test.md) provides
-Overview, Subscriptions, Connections, VPN Client and UniFi Integration.
-The VPN Client tab actually starts/stops a **local-only Hiddify proxy**,
-while the UniFi Integration tab still previews disabled PBR only. It uses
-a dedicated authenticated nginx route and a restricted UNIX socket and does
-not change native VPN profiles, PBR or AmneziaWG.
+Overview, Subscriptions, Connections, Local proxy test and UniFi Integration.
+The local proxy test starts/stops a loopback-only Hiddify proxy. UniFi
+Integration stages a server and provides preview, confirmed disabled creation,
+inspection and guarded removal of owned native VPN/PBR objects. It uses a
+dedicated authenticated nginx route and a restricted UNIX socket.
 
 Read-only local preflight, without installation:
 
     bash deploy/preview.sh --check
 
-An optional lab-only installation is documented in [UI preview guide](docs/ui-preview.md).
-It does **not** register a new Settings > VPN menu item: doing so safely
-requires composing with Amnezia UniFi's existing managed JS patch. The
-read-only route and service have not been tested on physical UDM Pro hardware.
+The historical panel-only installation is documented in
+[UI preview guide](docs/ui-preview.md). Use the complete product installer for
+the native Settings → VPN tab and current provisioning workflow.
 
 ## Private live subscription tests
 
@@ -280,8 +305,9 @@ See [Development and safety](docs/development.md) before any test on a gateway.
 ## Platform target
 
 Initial target: **UDM Pro — UniFi OS 6.0.19 / Network 11.1.61 (ARM64)**.
-No compatibility claim is made until physical testing. Amnezia UniFi's
-awgm namespace, settings assets and VPN slots are intentionally untouched.
+No dataplane compatibility claim is made until physical testing. Existing
+AmneziaWG tunnels, namespaces and VPN slots are preserved. Interface updates
+cooperate with its compositor only when it is already installed.
 
 ## Architecture
 
@@ -297,3 +323,4 @@ See [Architecture](docs/architecture.md).
 - [Amnezia UniFi](https://github.com/iskyneon/amnezia-unifi)
 
 Independent community project, not affiliated with Ubiquiti or Hiddify.
+

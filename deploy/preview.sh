@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Hiddify UniFi experimental read-only web preview.
-# No VPN, PBR, routing, native UniFi JS or AWG changes are authorized.
+# Install Hiddify's authenticated web panel and its separate nginx routes.
+# This installer step creates no VPN/PBR objects or native UI patches.
 set -Eeuo pipefail
 umask 022
 
@@ -17,7 +17,7 @@ MAINTAIN="hiddify-unifi-panel-maintain.service"
 
 usage() {
   printf 'Usage: bash deploy/preview.sh --check | --status | --install-readonly | --remove-readonly\n'
-  printf 'This is a READ-ONLY preview; it cannot start VPN or enable PBR.\n'
+  printf 'Installs panel resources; creates no VPN/PBR objects and enables no LAN routing.\n'
 }
 if [[ "$#" != 1 ]]; then usage >&2; exit 2; fi
 MODE="$1"
@@ -95,7 +95,7 @@ PY
 fi
 
 if [[ "$MODE" == "--status" ]]; then
-  echo "Hiddify UniFi: read-only preview diagnostics"
+  echo "Hiddify UniFi: read-only panel diagnostics"
   if [[ ! -f "$SYSTEMD/$UNIT" || ! -f "$PUBLIC/index.html" ]]; then
     echo "Panel: not installed"
     exit 1
@@ -127,7 +127,7 @@ if [[ "$MODE" == "--status" ]]; then
     echo "Nginx syntax: unavailable or invalid"
   fi
   echo "Panel URL: https://YOUR-UNIFI-GATEWAY/proxy/network/hiddify-native/ui"
-  echo "VPN activation and PBR: not supported by this preview"
+  echo "Native VPN/PBR activation is not enabled by this product."
   exit 0
 fi
 
@@ -152,7 +152,7 @@ if [[ "$MODE" == "--remove-readonly" ]]; then
   systemctl daemon-reload
   # Persisted subscriptions and all AWG files are intentionally preserved.
   rm -rf "$PACKAGE" "$PUBLIC"
-  echo "Read-only Hiddify preview removed; persistent Hiddify data preserved."
+  echo "Hiddify panel removed; persistent Hiddify data preserved."
   exit 0
 fi
 
@@ -162,7 +162,7 @@ if [[ -e "$SYSTEMD/$UNIT" || -e "$PACKAGE" || -e "$PUBLIC" ||
   exit 1
 fi
 
-echo "Installing Hiddify READ-ONLY companion panel (no VPN/PBR, no vendor UI patch)"
+echo "Installing Hiddify authenticated panel (no VPN/PBR objects created)"
 PYTHONPATH="$SOURCE/src" python3 - "$SOURCE" "$ROOT_FILES" <<'PY'
 from pathlib import Path
 import sys
@@ -210,8 +210,12 @@ systemctl daemon-reload
 systemctl enable --now "$UNIT"
 systemctl is-active --quiet "$UNIT"
 PYTHONPATH="$PACKAGE/lib" python3 -m hiddify_unifi.panel_routes --sync
-systemctl enable --now "$TIMER"
+systemctl enable "$TIMER"
+# The complete product starts maintenance after staging and synchronizing its
+# native UI. A preview-only install has no native module to maintain.
+if [[ ! -f /data/hiddify-native/ui/native-panel.js ]]; then systemctl start "$TIMER"; fi
 INSTALLED=0
-echo "Read-only Hiddify companion panel installed."
+echo "Hiddify authenticated companion panel installed."
 echo "Open https://YOUR-UNIFI-GATEWAY/proxy/network/hiddify-native/ui"
-echo "The native Settings > VPN menu is NOT modified."
+echo "Native Settings > VPN integration is handled by the complete product installer."
+

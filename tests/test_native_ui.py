@@ -1,4 +1,4 @@
-"""Native UniFi module staging is private and AWG owns all vendor patches."""
+"""Native UniFi module staging is private and separate from UI composition."""
 import hashlib
 import json
 from pathlib import Path
@@ -49,3 +49,4 @@ class NativePanelTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+

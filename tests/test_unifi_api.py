@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from hiddify_unifi.unifi_api import (
     LocalUniFiAPI, UniFiAPIError, extract_created, extract_list,
-    NETWORK_PATH, ROUTE_PATH,
+    NETWORK_PATH, ROUTE_PATH, object_id, valid_object_id,
 )
 
 
@@ -110,6 +110,51 @@ class HTTPContractTests(unittest.TestCase):
                 self.api.create_route(body)
         self.assertEqual(len([r for r in Connection.calls if r[0] == "request"]), 0)
 
+    def test_network_11_uuid_create_readback_and_delete(self):
+        lan = "11111111-2222-4333-8444-555555555555"
+        profile = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        route = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
+        Connection.responses += [
+            Response({"meta": {"rc": "ok"}, "data": [{"_id": profile}]}),
+            Response({"_id": route}),
+            Response(b"", status=204), Response(b"", status=204),
+        ]
+        network = {"enabled": False, "name": "Hiddify VPN",
+                   "purpose": "vpn-client", "vpn_type": "wireguard-client",
+                   "wireguard_client_mode": "file",
+                   "wireguard_client_configuration_filename": "hiddify-unifi-1.conf",
+                   "wireguard_client_configuration_file": "PRIVATE_FIXTURE"}
+        policy = {"enabled": False, "kill_switch_enabled": True,
+                  "description": "hiddify-unifi-s1-pbr",
+                  "matching_target": "INTERNET", "network_id": profile,
+                  "target_devices": [{"type": "NETWORK", "network_id": lan}]}
+        self.assertEqual(self.api.create_network(network)["_id"], profile)
+        self.assertEqual(self.api.create_route(policy)["_id"], route)
+        self.api.delete_route(route)
+        self.api.delete_network(profile)
+        requests = [r for r in Connection.calls if r[0] == "request"]
+        self.assertEqual([x[1:3] for x in requests], [
+            ("POST", NETWORK_PATH), ("POST", ROUTE_PATH),
+            ("DELETE", ROUTE_PATH + "/" + route),
+            ("DELETE", NETWORK_PATH + "/" + profile),
+        ])
+        self.assertEqual(json.loads(requests[1][3]), policy)
+
+    def test_identifiers_remain_strict_for_both_supported_formats(self):
+        uuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        for value in ("a" * 24, "ABCDEF" * 4, uuid, uuid.upper()):
+            with self.subTest(valid=value):
+                self.assertTrue(valid_object_id(value))
+                self.assertEqual(object_id(value), value)
+        for value in (None, True, 12, "", "a" * 23, "a" * 25,
+                      uuid + "/extra", "../" + uuid, uuid + "\n", " " + uuid,
+                      uuid + "?q=1", uuid.replace("-", ""),
+                      "g" + uuid[1:]):
+            with self.subTest(invalid=value):
+                self.assertFalse(valid_object_id(value))
+                with self.assertRaises(UniFiAPIError):
+                    object_id(value)
+
     def test_delete_uses_verified_id_and_only_approved_path(self):
         Connection.responses.extend([Response(b"", status=204), Response(b"", status=204)])
         self.api.delete_route("d" * 24)
@@ -148,3 +193,4 @@ class HTTPContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

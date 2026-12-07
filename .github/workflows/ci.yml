@@ -29,7 +29,11 @@ jobs:
       - name: Validate panel JavaScript, installer and read-only preflight
         run: |
           node --check web/app.js
+          node --check web/native-panel.js
+          node scripts/test_standalone_ui.js
+          node scripts/test_native_ui.js
           bash -n deploy/preview.sh
           bash deploy/preview.sh --check
       - name: Smoke test CLI without UniFi
         run: hiddify-unifi --home /tmp/hiddify-unifi-ci doctor
+

@@ -1,4 +1,6 @@
 """Read-only local UniFi companion panel tests. No gateway is modified."""
+import base64
+import copy
 import http.client
 import json
 from pathlib import Path
@@ -12,6 +14,9 @@ from hiddify_unifi.web_panel import (
     StateProvider, UnixServer, make_handler, _same_origin, PanelError,
 )
 from hiddify_unifi.unifi_api import UniFiAPIError
+from hiddify_unifi.binding import BindingError
+from hiddify_unifi.engine import EngineConfigError
+from hiddify_unifi.subscriptions import SubscriptionStore, endpoints_from_config
 
 
 class FakeProvider:
@@ -255,13 +260,52 @@ class PanelAuthTests(unittest.TestCase):
         self.assertIn("data-tab", html)
         self.assertIn("@media", css)
 
+    def test_native_validation_errors_keep_their_safe_operator_message(self):
+        headers = {**self.admin, **self.csrf,
+                   "X-Expected-Csrf-Token": "token",
+                   "X-Provided-Csrf-Token": "token"}
+        for error in (
+                EngineConfigError("Selected endpoint is not present in the subscription"),
+                BindingError("Native UniFi VPN inventory is unavailable")):
+            with self.subTest(error=type(error).__name__), patch.object(
+                    self.provider, "native_action", side_effect=error):
+                status, result = self.request("POST", "/native/stage", headers,
+                                              {"alias": "demo", "endpoint_id": "a" * 16})
+                self.assertEqual(status, 400)
+                self.assertEqual(result, {"error": str(error)})
+
 
 class StateProviderTests(unittest.TestCase):
+    def test_native_menu_requires_verified_embedded_and_served_module(self):
+        api = type("FakeAPI", (), {"networks": lambda self: [],
+                                   "routes": lambda self: []})()
+        with tempfile.TemporaryDirectory() as temp, \
+             patch("hiddify_unifi.web_panel.LocalUniFiAPI", lambda _: api), \
+             patch("hiddify_unifi.web_panel.Namespace.status", return_value={}), \
+             patch("hiddify_unifi.web_panel.NativeDataplane.status", return_value={}), \
+             patch("hiddify_unifi.web_panel.TestClient.status", return_value={}), \
+             patch("hiddify_unifi.web_panel.query_native_clients", return_value={}):
+            for state, embedded, served, expected in (
+                    ("current", True, True, True),
+                    ("stale", False, True, False),
+                    ("incomplete", True, False, False),
+                    ("unverified", False, False, False)):
+                result = {"state": state, "staged": True,
+                          "embedded_current": embedded, "served_current": served}
+                with self.subTest(state=state), patch(
+                        "hiddify_unifi.web_panel.native_ui_status", return_value=result):
+                    actual = StateProvider(temp).state({"id": "owner", "role": "owner"})
+                    self.assertEqual(actual["native_menu_registered"], expected)
+                    self.assertEqual(actual["native_ui"], result)
+
     def test_no_secret_and_no_network_mutations_from_status(self):
         with tempfile.TemporaryDirectory() as temp:
             fake = type("FakeAPI", (), {"networks": lambda self: [
                 {"_id": "a" * 24, "name": "Office", "purpose": "corporate",
                  "privateKey": "SECRET_SHOULD_NOT_APPEAR"},
+                {"_id": "11111111-2222-4333-8444-555555555555",
+                 "name": "VLAN", "purpose": "corporate"},
+                {"_id": "../invalid", "name": "Invalid", "purpose": "corporate"},
                 {"_id": "b" * 24, "name": "Existing AWG", "purpose": "vpn-client"},
             ]})()
             class FakeNamespace:
@@ -275,11 +319,96 @@ class StateProviderTests(unittest.TestCase):
                                 "hiddify_range_occupied": [], "free_client_profiles": 2}):
                 state = StateProvider(temp).state({"id": "owner", "role": "owner"})
             self.assertTrue(state["network_api_available"])
-            self.assertEqual(state["targets"], [{"id": "a" * 24, "name": "Office"}])
+            self.assertEqual(state["targets"], [
+                {"id": "a" * 24, "name": "Office"},
+                {"id": "11111111-2222-4333-8444-555555555555", "name": "VLAN"},
+            ])
             self.assertEqual(len(state["slots"]), 4)
             self.assertEqual(state["mode"], "client-test")
             self.assertFalse(state["activation_supported"])
             self.assertNotIn("SECRET_SHOULD_NOT_APPEAR", json.dumps(state))
+
+    def test_stage_preview_provision_and_rollback_with_network_11_ids(self):
+        """Exercise the real panel/provider/pilot path with only external IO faked."""
+        lan = "11111111-2222-4333-8444-555555555555"
+        profile = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        route = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
+        source = {"outbounds": [{"type": "vless", "tag": "Example WS",
+                                "server": "example.org", "server_port": 443}]}
+        endpoint = endpoints_from_config(source)[0]["id"]
+
+        class FakeAPI:
+            def __init__(self):
+                self.items = [{"_id": lan, "purpose": "corporate", "name": "LAN"}]
+                self.policies = []
+                self.writes = []
+            def networks(self): return copy.deepcopy(self.items)
+            def routes(self): return copy.deepcopy(self.policies)
+            def create_network(self, payload):
+                self.writes.append(("create_network", copy.deepcopy(payload)))
+                created = {"_id": profile, **copy.deepcopy(payload)}
+                self.items.append(created)
+                return copy.deepcopy(created)
+            def create_route(self, payload):
+                self.writes.append(("create_route", copy.deepcopy(payload)))
+                created = {"_id": route, **copy.deepcopy(payload)}
+                self.policies.append(created)
+                return copy.deepcopy(created)
+            def delete_route(self, identifier):
+                self.writes.append(("delete_route", identifier))
+                self.policies = [r for r in self.policies if r["_id"] != identifier]
+            def delete_network(self, identifier):
+                self.writes.append(("delete_network", identifier))
+                self.items = [n for n in self.items if n["_id"] != identifier]
+
+        api = FakeAPI()
+        owner = {"id": "admin", "role": "owner"}
+        key = lambda byte: base64.b64encode(bytes([byte]) * 32).decode()
+        pairs = iter([(key(1), key(2)), (key(3), key(4))])
+        with tempfile.TemporaryDirectory() as temp:
+            store = SubscriptionStore(temp, fetcher=lambda _: json.dumps(source).encode(),
+                                      parser=lambda _: endpoints_from_config(source))
+            store.add("demo", "https://sub.example.org/test")
+            provider = StateProvider(temp)
+            with patch("hiddify_unifi.engine.parse_config_with_core",
+                       lambda payload, _: json.loads(payload)), \
+                 patch("hiddify_unifi.bridge.generate_keypair", lambda: next(pairs)), \
+                 patch("hiddify_unifi.web_panel.LocalUniFiAPI", lambda _: api), \
+                 patch("hiddify_unifi.unifi_pilot.query_native_clients_raw", lambda: []), \
+                 patch("hiddify_unifi.native_dataplane.shell",
+                       side_effect=AssertionError("No host networking commands allowed")):
+                staged = provider.native_action(owner, "/native/stage",
+                                                {"alias": "demo", "endpoint_id": endpoint})
+                self.assertFalse(staged["native_profile_created"])
+                proposal = {"slot": 1, "name": "Hiddify VPN", "target_type": "NETWORK",
+                            "target_value": lan}
+                self.assertFalse(provider.plan(owner, proposal)["changes_made"])
+                preview = provider.native_action(owner, "/native/plan", proposal)
+                self.assertFalse(preview["changes_made"])
+                self.assertEqual(api.writes, [])
+                with self.assertRaises(PanelError):
+                    provider.native_action(owner, "/native/provision-disabled",
+                                           {**proposal, "confirmed": False})
+                result = provider.native_action(owner, "/native/provision-disabled",
+                                                {**proposal, "confirmed": True})
+                self.assertEqual(result["state"], "ready-disabled")
+                self.assertFalse(result["routing_enabled"])
+                self.assertEqual([op for op, _ in api.writes],
+                                 ["create_network", "create_route"])
+                self.assertTrue(all(payload["enabled"] is False
+                                    for _, payload in api.writes))
+                self.assertEqual(api.policies[0]["network_id"], profile)
+                self.assertEqual(api.policies[0]["target_devices"],
+                                 [{"type": "NETWORK", "network_id": lan}])
+                self.assertTrue(api.policies[0]["kill_switch_enabled"])
+                result = provider.native_action(owner, "/native/rollback-disabled",
+                                                {"slot": 1, "confirmed": True})
+                self.assertEqual(result["state"], "rolled-back")
+                self.assertEqual([op for op, _ in api.writes][-2:],
+                                 ["delete_route", "delete_network"])
+                self.assertEqual(len(api.items), 1)
+                self.assertEqual(api.policies, [])
+                self.assertFalse(Path(temp, "connections/1/unifi-pilot-journal.json").exists())
 
     def test_preview_rejects_all_clients_or_other_fields(self):
         class FakeAPI:
@@ -299,3 +428,4 @@ class StateProviderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

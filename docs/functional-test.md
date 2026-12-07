@@ -1,178 +1,153 @@
-# Functional test client + web UI (UDM Pro, experimental)
+# Hiddify UniFi experimental gateway guide
 
-This is the **first installable client**, not the previous monitoring-only panel.
-It downloads our **complete application release**
-([Hiddify UniFi v0.1.0-alpha.4](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.4)),
-with the precompiled Core in `src/bin`, validates the .run SHA-256 and embedded
-Core binary provenance, then installs an isolated
-systemd service and adds a local web panel behind UniFi's authenticated nginx
-proxy. Core starts only after clicking Connect.
+The complete [v0.1.0-alpha.5 product](https://github.com/iskyneon/hiddify-unifi/releases/tag/v0.1.0-alpha.5)
+contains the precompiled ARM64 Core, authenticated administrator panel and
+native **Settings → VPN → Hiddify Client** tab. **Amnezia UniFi is not required.**
 
-**This is a gateway-local proxy test, not yet transparent LAN VPN/PBR.**
-The service cannot alter the host default route, firewall, native UniFi
-VPN Client or AmneziaWG. Native Settings → VPN registration is still pending.
+There are two separate operations:
 
-**Status:** ARM64 Linux tests with a real private subscription passed;
-actual UniFi OS 6.0.19 / Network 11.1.61 installation is not yet verified.
-Back up the gateway before testing.
+| Operation | Result |
+| --- | --- |
+| Local proxy test | A loopback-only SOCKS5/HTTP proxy for testing one selected server |
+| UniFi Integration | Staged Core/bridge files and, after confirmation, disabled native VPN Client/PBR objects |
 
-## 1. Install in one command
+Neither operation automatically redirects LAN traffic. Native activation and
+the real gateway data path still require physical UDM Pro validation.
 
-Connect to your ARM64 UDM Pro as root via the UniFi Debug Tools or SSH.
-Execute this entire line:
+## Install or upgrade
+
+Run the installer as root on the ARM64 UniFi gateway. It verifies the complete
+release archive and embedded Core provenance before installation. It compiles
+no source code on the gateway.
+
+For a new installation:
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/iskyneon/hiddify-unifi/main/install.sh?nonce=$(date +%s)" -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh --install-test
+curl -fsSL "https://raw.githubusercontent.com/iskyneon/hiddify-unifi/v0.1.0-alpha.5/install.sh" -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh --install-test
 ```
 
-The installer must show:
-- Read-only compatibility checks and Python/JS tests passed
-- Full product .run and Hiddify Core v6.0.0 **compiled in iskyneon/hiddify-unifi Actions**, with SHA-256 verified
-- Core version check passed on this device
-- Hiddify web panel installed; native VPN/PBR untouched
+For an existing Hiddify installation, stop the local proxy in the panel first:
 
-If it fails, do not manually copy binaries or overwrite AmneziaWG files.
-Provide the **sanitized error text** from the console.
+```bash
+curl -fsSL "https://raw.githubusercontent.com/iskyneon/hiddify-unifi/v0.1.0-alpha.5/install.sh" -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh --upgrade-test
+```
 
-## 2. Open the web UI
+The upgrade replaces Core, backend and browser assets together, preserves
+subscriptions, and synchronizes the native UI. It retains verified originals
+and restores owned files when a synchronization step fails.
 
-Sign into the UDM Pro web console as an administrator. Visit:
+On gateways without AmneziaWG, Hiddify installs and maintains its own native
+UI. If a compatible AmneziaWG compositor already owns the vendor assets,
+Hiddify uses that owner to preserve both tabs without restarting its tunnels.
+An unknown existing patch is reported rather than silently overwritten.
 
-    https://YOUR-UDM-PRO/proxy/network/hiddify-native/ui
+## Open the interface
 
-This is a separate authenticated page, not yet a native Settings → VPN tab.
+Sign into the UniFi console as an administrator and reload UniFi Network.
+Open **Settings → VPN → Hiddify Client → UniFi Integration**. Both displayed
+versions must be `0.1.0-alpha.5`.
 
-## 3. Add a real subscription
+The same provisioning flow is also available at:
 
-Go to **Subscriptions** → **Add a subscription**.
-- Alias: `myvpn`
-- HTTPS subscription URL: paste your private Hiddify subscription
-- Click **Add subscription**
+```text
+https://YOUR-UNIFI-GATEWAY/proxy/network/hiddify-native/ui
+```
 
-The URL (and all endpoint credentials) is kept under
-`/data/hiddify-native/subscriptions/` with mode 0600.
-The `#334` browser fragment is stripped automatically.
-Never paste the subscription URL into GitHub issue/logs.
+If the two versions differ, complete the upgrade and reload the page without
+cache. Merely finding `/settings/vpn/hiddify` in a JavaScript bundle does not
+prove that the current Hiddify module is embedded.
 
-**Important:** a GitHub Actions Secret does not automatically sync to UDM Pro;
-import the URL from the UI.
+## Add a subscription
 
-## 4. Connect and test
+Open **Subscriptions → Add a subscription**, enter an alias and your private
+HTTPS subscription URL, then save. Subscription URLs and endpoint credentials
+remain in private storage under `/data/hiddify-native/subscriptions/`.
+The browser fragment is stripped from imported URLs.
 
-Go to **VPN Client**.
-- Select `myvpn` in the subscription selector
-- Select a concrete endpoint (WebSocket, XHTTP, HTTP etc.)
-- Click **Connect**. The client should show `connected`, with local proxy
-  `127.0.0.1:53180`.
-- Click **Test HTTPS**. Expected result:
-  `PASS — HTTPS 204 through selected Hiddify proxy`.
-- Click **Disconnect** to terminate the Core process.
+A repository Actions secret is not copied to the gateway. Import the
+subscription once through the administrator UI. Do not share that URL or raw
+configuration files in diagnostics.
 
-The local HTTP+SOCKS5 mixed proxy accepts only localhost clients.
-The Core config has only one selected remote outbound, with no direct
-fallback and no global TUN or host route changes.
+## Create the native VPN Client
 
-Optional verification in the gateway shell when connected:
+In **UniFi Integration**:
+
+1. Select the saved subscription and a concrete server.
+2. Stage the private Core configuration and local WireGuard bridge identity.
+3. Enter a profile name and explicitly select one existing LAN.
+4. Preview the changes and review the profile name and LAN.
+5. Check the confirmation and choose **Create disabled VPN Client + PBR**.
+
+The verified result is `ready-disabled`. Open the regular
+**Settings → VPN → VPN Client** list to inspect the new WireGuard client.
+Its associated PBR is also disabled. The installer does not create these
+objects automatically.
+
+Changing the name, LAN, staged state or API compatibility invalidates the
+preview and confirmation. A new preview is required before creation.
+**Inspect** reads back existing objects; guarded removal deletes only the
+owned, unchanged, disabled objects after a separate confirmation.
+
+The presence of staged files is not proof of native object creation. A
+missing transaction journal means no recorded provisioning transaction exists;
+a failure may have happened before that point.
+
+## Test only the local proxy
+
+In the native panel use **Connections → Start local proxy**.
+In the companion page use **Local proxy test → Connect**.
+Select the subscription and server, start the proxy, then choose **Test HTTPS**.
+
+A passing result means HTTPS 204 was reached through that selected server.
+The listener is `127.0.0.1:53180` and accepts localhost clients only.
+Stop it with **Stop local proxy** or **Disconnect** when finished.
+
+Optional shell check while the local proxy is running:
 
 ```bash
 curl --socks5-hostname 127.0.0.1:53180 -sS -o /dev/null -w '%{http_code}\n' https://cp.cloudflare.com/generate_204
 ```
 
-Expected: `204`.
+Expected result: `204`. This does not verify native LAN forwarding.
 
-## 5. Upgrade an already installed experimental Core
+## Status and removal
 
-If Hiddify was installed before the GitHub source-built release became
-available, first click **Disconnect** in the panel. Then from root run:
-
-```bash
-bash /tmp/hiddify-install.sh --upgrade-test
-```
-
-This validates the product archive and precompiled Core checksums, then upgrades
-Core **and** the Python control plane and HTML/CSS/JS assets as one operation.
-The existing Hiddify subscription data, UniFi routing and AmneziaWG remain
-intact; the upgrade creates backups of owned files and restores them on error.
-The Core service remains stopped afterward.
-
-## 6. Status / removal
-
-Inspect services and routes (no changes):
+Read-only status, including installed version and native asset verification:
 
 ```bash
 bash /tmp/hiddify-install.sh --status
 ```
 
-Uninstall only this test client and web UI:
+The installed Python package is under `/opt/hiddify-unifi/lib/hiddify_unifi`.
+It is not installed under `/opt/hiddify-unifi/src`.
+
+Remove the product:
 
 ```bash
 bash /tmp/hiddify-install.sh --remove-test
 ```
 
-Existing Amnezia UniFi and UniFi Network configurations are preserved.
-The `/data/hiddify-native/` directory, including saved subscriptions, is
-also preserved, to avoid accidentally losing private configuration.
+Removal restores verified owned native UI patches and removes Hiddify's
+panel routes and services. Subscription data is preserved. Native VPN/PBR
+objects are not automatically deleted by uninstall; inspect and remove owned
+disabled objects in the panel first if needed.
 
-## Known limitations
+If a step fails, provide the sanitized console error and displayed UI/API
+versions. Do not share private subscription URLs, raw Core configuration,
+WireGuard keys, or unredacted logs.
 
-- No native UniFi VPN Client/PBR activation yet. Other devices on the LAN
-  still use the existing UniFi routing policies.
-- No native Settings → VPN tab yet. This page is an independent companion.
-- No multi-slot live Core manager, periodic refresh or failover.
-- No automatic restart after gateway reboot by default (test service remains
-  disabled until manually started in the UI).
-- Web panel authentication and nginx composition have only passed CI; the
-  actual UniFi nginx/auth implementation must be tested on-device.
+## Validation boundary
 
-Technical validation:
-- [Managed real-core ARM64 smoke](../.github/workflows/managed-client.yml):
-  subscription, endpoint, Connect, remote HTTPS and Disconnect
-- [Full WG → TUN → real WS/XHTTP/HTTP tests](../.github/workflows/live-wg-tun.yml):
-  kernel forwarding and fail-closed in disposable ARM64 CI, not a UDM Pro
-- [Installer smoke](../.github/workflows/bootstrap.yml): public source
-  download and zero-write preflight
+CI checks independent native UI install/update/removal without AmneziaWG,
+shared-owner synchronization, authentication, UI confirmation behavior,
+UUID/ObjectId API compatibility and disabled-object transaction safeguards.
 
-The next stage is the native WireGuard/PBR gateway dataplane, after this
-local client and the authenticated UI work on a real device.
+The [release workflow](../.github/workflows/release.yml) builds Core on ARM64
+and checks installation on a simulated UniFi filesystem. The
+[published installer workflow](../.github/workflows/published-installer.yml)
+then downloads and checks the public release.
 
+[Live WG → TUN transport tests](../.github/workflows/live-wg-tun.yml) run on
+disposable ARM64 Linux runners. They do not establish native VPN/PBR
+activation, firmware compatibility or live LAN forwarding on SkyHome.
 
-## Native Settings → VPN with Amnezia UniFi 0.5.1
-
-Hiddify UniFi v0.1.0-alpha.4 stages its own native module at
-`/data/hiddify-native/ui/native-panel.js` with a SHA-256 manifest.
-AmneziaWG v0.5.1's existing UI patch engine reads and composes it.
-No second patcher overwrites UniFi's vendor bundles.
-
-**Upgrade order on an existing UDM Pro:**
-1. Disconnect Hiddify. Upgrade the full Hiddify product to alpha.2 with
-   `sh /tmp/hiddify-install.sh --upgrade-test` after downloading the newest
-   root installer from `main`.
-2. Back up the gateway's UniFi configuration. The AmneziaWG upgrade briefly
-   restarts its own service. Run the official Amnezia UniFi v0.5.1 installer.
-3. Hard-refresh UniFi Network. Open **Settings → VPN → Hiddify Client**
-   beside **AmneziaWG Client**.
-
-The old standalone Hiddify page remains as a diagnostic fallback.
-
-If Connect returns HTTP 400 again, capture only non-secret status:
-
-`systemctl show hiddify-unifi-client.service --property=ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,NRestarts --no-pager`
-
-Never share the private subscription URL, raw client.json, or unredacted
-Core logs.
-
-
-## Alpha.4 native disabled-only provisioning test
-
-Alpha.4 provides a new **UniFi Integration** tab inside the native Hiddify
-page. It can stage one private Hiddify Core + WireGuard bridge pair and,
-after an explicit preview and confirmation, create disabled native UniFi
-VPN Client and kill-switched disabled PBR objects.
-
-**Safety gates:** no native profile or PBR is enabled by these actions. Use
-one explicitly selected LAN only. Check both objects remain disabled in
-native UniFi Network before running any further tests.
-
-The isolated host-core pilot is maintained separately in branch
-`native-gateway-pilot`; its production activation has not been validated
-on UniFi OS 6.0.19 / Network 11.1.61 and must not run on the production gateway.

@@ -126,3 +126,4 @@ if sudo ip -4 route get "$TARGET_IP" from 10.254.244.6 iif hidb1 >/dev/null 2>&1
 fi
 [[ "$(ip -4 route show default)" == "$BEFORE" ]] || exit 1
 echo "PASS: SIGKILL Core leaves native WG ingress blackholed; WAN unchanged"
+

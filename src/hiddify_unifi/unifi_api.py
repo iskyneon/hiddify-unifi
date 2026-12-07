@@ -16,7 +16,11 @@ import secrets
 
 NETWORK_PATH = "/api/s/default/rest/networkconf"
 ROUTE_PATH = "/v2/api/site/default/trafficroutes"
-_OBJECT_ID = re.compile(r"[a-fA-F0-9]{24}\Z")
+# Network 10 uses Mongo ObjectIds; Network 11 also returns UUIDs. Keep
+# identifiers strict because verified IDs are also used in DELETE paths.
+_OBJECT_ID = re.compile(
+    r"(?:[a-fA-F0-9]{24}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})\Z"
+)
 _ADMIN_ROLES = frozenset({"owner", "super_admin", "admin"})
 MAX_RESPONSE = 4 * 1024 * 1024
 
@@ -25,8 +29,13 @@ class UniFiAPIError(ValueError):
     """Sanitized API error: responses may contain configuration secrets."""
 
 
+def valid_object_id(value: object) -> bool:
+    """Accept only the two UniFi identifier formats, without normalizing IDs."""
+    return isinstance(value, str) and _OBJECT_ID.fullmatch(value) is not None
+
+
 def object_id(value: object) -> str:
-    if not isinstance(value, str) or not _OBJECT_ID.fullmatch(value):
+    if not valid_object_id(value):
         raise UniFiAPIError("Invalid UniFi object identifier")
     return value
 
@@ -194,3 +203,4 @@ class LocalUniFiAPI:
 
     def delete_route(self, identifier: str) -> None:
         self._request("DELETE", "routes", identifier=object_id(identifier))
+

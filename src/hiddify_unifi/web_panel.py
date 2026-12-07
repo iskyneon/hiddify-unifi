@@ -1,7 +1,7 @@
-"""Authenticated local Hiddify test-client control panel.
+"""Authenticated local Hiddify control panel with disabled-only provisioning.
 
-No internet-facing socket, host route changes, native UniFi VPN/PBR writes,
-or subscription-URL disclosure. Access is gated by UniFi nginx
+The panel never activates host routing or native UniFi VPN/PBR objects,
+and never discloses subscription URLs. Access is gated by UniFi nginx
 auth.conf, which injects the authenticated X-UserId/X-UserRole headers into
 an nginx-group-only UNIX socket. Direct untrusted HTTP access is forbidden.
 """
@@ -19,14 +19,16 @@ import socketserver
 from urllib.parse import urlsplit
 
 from . import __version__
-from .engine import slot_spec, stage_engine_config
+from .engine import slot_spec, stage_engine_config, EngineConfigError
 from .bridge import stage_bridge, BridgeError
+from .binding import BindingError
 from .native_dataplane import NativeDataplane, DataplaneError
 from .native import query_native_clients, NativeInventoryError
+from .native_ui_sync import status as native_ui_status
 from .namespace import Namespace, NamespaceError
 from .subscriptions import SubscriptionStore, SubscriptionError
 from .client_runtime import TestClient, ClientError
-from .unifi_api import LocalUniFiAPI, UniFiAPIError
+from .unifi_api import LocalUniFiAPI, UniFiAPIError, valid_object_id
 from .unifi_pilot import NativePilot, ProvisionError
 
 SOCKET_PATH = Path("/run/hiddify-unifi-panel/admin.sock")
@@ -58,10 +60,9 @@ class StateProvider:
                 {"id": n["_id"], "name": n["name"]}
                 for n in networks
                 if n.get("purpose") in ("corporate", "vlan-only")
-                and isinstance(n.get("_id"), str)
+                and valid_object_id(n.get("_id"))
                 and isinstance(n.get("name"), str)
                 and len(n["name"]) <= 120
-                and re.fullmatch(r"[a-fA-F0-9]{24}", n["_id"])
             ]
             targets.sort(key=lambda t: t["name"].casefold())
             backend_ok = True
@@ -115,13 +116,22 @@ class StateProvider:
             active_slot = NativePilot(self.root, api).inspect(1)
         except (OSError, ValueError, AttributeError):
             active_slot = {"state": "unavailable"}
+        try:
+            native_ui = native_ui_status(self.root)
+        except (OSError, ValueError):
+            native_ui = {"state": "unverified", "staged": False,
+                         "embedded_current": False, "served_current": False,
+                         "message": "Native UI verification is unavailable"}
         return {
             "native_dataplane": pilot,
             "native_pilot": active_slot,
             "provision_disabled_supported": True,
             "version": __version__,
             "mode": "client-test",
-            "native_menu_registered": False,
+            "native_ui": native_ui,
+            "native_menu_registered": bool(native_ui.get("staged")
+                                           and native_ui.get("embedded_current")
+                                           and native_ui.get("served_current")),
             "network_api_available": backend_ok,
             "namespace": namespace,
             "subscriptions": subscriptions,
@@ -146,7 +156,7 @@ class StateProvider:
             raise PanelError("Only a specific LAN network may be previewed")
         if not isinstance(name, str) or not 1 <= len(name) <= 64:
             raise PanelError("Enter a VPN profile name")
-        if not isinstance(value, str) or not re.fullmatch(r"[a-fA-F0-9]{24}", value):
+        if not valid_object_id(value):
             raise PanelError("Select an existing LAN network")
         return NativePilot(self.root, LocalUniFiAPI(owner)).plan(slot, name, kind, value)
 
@@ -198,8 +208,7 @@ class StateProvider:
                 raise PanelError("Only pilot slot 1 is supported")
             if data.get("target_type") != "NETWORK":
                 raise PanelError("Choose one explicit LAN network")
-            if not isinstance(data.get("target_value"), str) or not re.fullmatch(
-                    r"[a-fA-F0-9]{24}", data["target_value"]):
+            if not valid_object_id(data.get("target_value")):
                 raise PanelError("Choose a valid LAN network")
             if not isinstance(data.get("name"), str) or not 1 <= len(data["name"]) <= 64:
                 raise PanelError("Enter a native VPN profile name")
@@ -357,7 +366,8 @@ def make_handler(provider: StateProvider):
                     result = provider.client_action(owner, self.path, data)
                 return self.reply(result)
             except (PanelError, ProvisionError, UniFiAPIError, ClientError,
-                    SubscriptionError, BridgeError, DataplaneError) as exc:
+                    SubscriptionError, EngineConfigError, BindingError,
+                    BridgeError, DataplaneError) as exc:
                 return self.reply({"error": str(exc)}, 400)
             except (ValueError, KeyError, TypeError):
                 return self.reply({"error": "Invalid JSON request"}, 400)
@@ -423,3 +433,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

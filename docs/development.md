@@ -1,7 +1,10 @@
 # Development and safety
 
-Status: 0.1.0 pre-alpha. The project is **not a functional UniFi VPN client** yet.
-No install script is provided because the data path and compatibility are not verified.
+Status: 0.1.0-alpha.5. The complete experimental installer includes a local
+proxy client, authenticated panel and native Settings → VPN tab. Hiddify's
+native UI works without Amnezia UniFi; an existing shared UI owner is optional.
+Native VPN/PBR objects can be created disabled with explicit confirmation.
+Automatic activation and production gateway traffic forwarding remain unverified.
 
 ## Offline Python tests
 
@@ -130,12 +133,12 @@ UDP DNS and fail-closed routing after forced Core termination.
 This does not validate production UniFi OS integration or DNS leak protection
 on the gateway itself. Do not copy the disposable runner NAT rules into UniFi.
 
-## Next engineering milestones
+## Remaining gateway milestones
 
-1. Verify core binary and required libraries on a disposable UDM Pro environment.
-2. Verify a live Hiddify TUN in the isolated ARM64 test namespace, then connect a
-   test-only local WireGuard ingress to that TUN with no host egress.
-3. Prove DNS/UDP/MTU and IPv6 fail-closed behavior with integration tests.
-4. Bind an owned native UniFi VPN client profile without changing other VPN slots.
-5. Compose UI patches with existing Amnezia UniFi assets instead of overwriting them.
-6. Only then add a production installer, rollback and release packaging.
+1. Verify independent native UI installation and update on physical UDM Pro.
+2. Verify disabled native VPN/PBR creation and scoped rollback against its real API.
+3. Validate the existing WG → TUN runtime, DNS, MTU and fail-closed behavior with
+   UniFi's actual firewall and routing on an isolated test LAN.
+4. Add explicitly confirmed activation and reliable runtime recovery only after
+   those checks. Existing Linux ARM64 CI does not establish gateway compatibility.
+

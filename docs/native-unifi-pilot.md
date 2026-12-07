@@ -1,10 +1,10 @@
 # Native UniFi VPN/PBR pilot (disabled-only)
 
-This module is **not an installer**, is **not called by the CLI**, and is
-**not enabled on any UDM Pro**. It provides a tested integration mechanism
-that a future trusted local UniFi administrator panel can invoke after
-a hardware compatibility check. This prevents accidental production
-routing changes while developing.
+The authenticated local administrator panel exposes staging, preview,
+explicitly confirmed disabled creation, inspection and guarded removal.
+Both the native Hiddify tab and the companion page provide this flow.
+The installer creates no VPN Client or PBR objects, and these UI actions never
+enable them. Physical gateway object creation remains to be verified.
 
 ## Concrete API operations
 
@@ -23,9 +23,9 @@ The local-only adapter in src/hiddify_unifi/unifi_api.py connects to
 The backend includes only session identity/CSRF metadata supplied by a
 previously authenticated local UniFi admin panel. No caller-supplied arbitrary
 API paths, admin credentials, cookies or reverse proxy URLs are accepted.
-There is no production service exposing this module yet.
+The installed Hiddify panel exposes only these scoped, authenticated operations.
 
-## Planned transaction
+## Provisioning transaction
 
 NativePilot.plan(slot, name, kind, value) verifies:
 
@@ -58,7 +58,7 @@ NativePilot.inspect(slot) inventories the actual Network and PBR objects
 against the private journal. It returns only sanitised states such as
 `ready-disabled`, `incomplete` or `manual-review`, never keys, network
 object IDs or the raw UniFi payload. A missing or ambiguous object is not
-silently adopted; a future admin UI must present manual review instead.
+silently adopted; the admin UI presents a manual-review state instead.
 
 ## Rollback
 
@@ -76,21 +76,22 @@ using the remaining journal, but **changed or active resources refuse removal**.
 
 ## Not implemented yet
 
-- Authentication bridge from the UniFi browser session to this adapter
 - Actual enabling/disabling VPN clients or PBR rules
-- Production namespace egress, bridge listener lifecycle and supervisor
+- Production validation of bridge listener lifecycle and supervisor
 - UniFi OS and Network 11.1.61 hardware validation
 - Automatic rollback of already-enabled policies, if later supported
-- Dashboard and production installer
+- Production release with verified live LAN routing
 
-Do **not** call apply_disabled() against a live gateway until the related
-local admin interface validates the actual logged-in administrator and
-the dataplane is installed. The current module and tests run only with a
-mock API, so no remote profile has been created.
+Use the authenticated UI and review its exact LAN and profile preview before
+confirming disabled object creation. Creating these objects does not install
+or start the native dataplane. Do not enable them until the gateway runtime
+has been separately validated. CI uses a mock Network API.
 
 ## Test coverage
 
-Offline tests: tests/test_unifi_api.py and tests/test_unifi_pilot.py.
+Offline tests: tests/test_unifi_api.py, tests/test_unifi_pilot.py and
+tests/test_web_panel.py. UI behavior checks are in scripts/test_native_ui.js
+and scripts/test_standalone_ui.js.
 
 Run:
     python3 -m unittest discover -s tests -v
@@ -105,3 +106,4 @@ References:
 - https://help.ui.com/hc/en-us/articles/16357883221015-UniFi-Gateway-WireGuard-VPN-Client
 - https://help.ui.com/hc/en-us/articles/12566175125783-UniFi-Gateway-Policy-Based-Routing
 - https://github.com/iskyneon/amnezia-unifi/blob/main/src/panel_common.py
+

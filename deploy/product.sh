@@ -4,7 +4,7 @@ set -Eeuo pipefail
 SELF="$(cd -- "$(dirname -- "$0")" && pwd)"
 ROOT="$(cd -- "$SELF/.." && pwd)"
 . "$ROOT/deploy/console.sh"
-hid_init "0.1.0-alpha.4"
+hid_init "0.1.0-alpha.5"
 MODE="--install-test"
 if [[ "$#" -gt 0 ]]; then MODE="$1"; fi
 [[ "$#" -le 1 ]] || { echo "One operation at a time" >&2; exit 2; }
@@ -20,15 +20,20 @@ PY
 }
 panel_ready() { systemctl is-active --quiet hiddify-unifi-panel.service; }
 native_visible() {
-  [[ -f /data/awg-native/settings.js ]] &&
-    grep -Fq '/settings/vpn/hiddify' /data/awg-native/settings.js
+  PYTHONPATH="$ROOT/src" python3 - <<'PY'
+from hiddify_unifi.native_ui_sync import status
+state = status()
+raise SystemExit(0 if state.get("staged") and state.get("embedded_current")
+                 and state.get("served_current") else 1)
+PY
 }
 report_location() {
   if native_visible; then
     hid_note "UniFi Network → Settings → VPN → Hiddify Client"
   else
     hid_note "Hiddify page: /proxy/network/hiddify-native/ui"
-    hid_note "Native VPN tab: install Amnezia UniFi v0.5.1 after this upgrade."
+    hid_note "Native VPN tab is not verified; inspect the native UI status reported by --status."
+    hid_note "Use UniFi Integration in the Hiddify page to create a disabled VPN Client."
   fi
 }
 case "$MODE" in
@@ -61,7 +66,7 @@ case "$MODE" in
     hid_success "Hiddify test client removed"
     ;;
   --help)
-    hid_note "Hiddify Client for UniFi · v0.1.0-alpha.4"
+    hid_note "Hiddify Client for UniFi · v0.1.0-alpha.5"
     hid_note "Options: --install-test --upgrade-test --status --remove-test --check"
     ;;
   *)
@@ -69,3 +74,4 @@ case "$MODE" in
     exit 2
     ;;
 esac
+

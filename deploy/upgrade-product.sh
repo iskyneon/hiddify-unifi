@@ -18,6 +18,8 @@ PANEL_UNIT="$SYSTEMD/hiddify-unifi-panel.service"
 TUN_UNIT="$SYSTEMD/hiddify-unifi-tun@.service"
 SERVICE="hiddify-unifi-client.service"
 PANEL="hiddify-unifi-panel.service"
+MAINTAIN="hiddify-unifi-panel-maintain.service"
+TIMER="hiddify-unifi-panel-maintain.timer"
 
 [[ "$#" == 0 ]] || { echo "Usage: deploy/upgrade-product.sh" >&2; exit 2; }
 if [[ -f "$TUN_UNIT" ]]; then
@@ -33,6 +35,9 @@ fi
 for program in python3 systemctl sha256sum install flock; do
   command -v "$program" >/dev/null || { echo "Missing required program: $program" >&2; exit 1; }
 done
+# Serialize package replacement with Hiddify's periodic UI maintenance.
+exec 8>/run/hiddify-native-lifecycle.lock
+flock -w 60 8 || { echo "Hiddify maintenance is busy; retry the upgrade" >&2; exit 1; }
 for path in "$BIN" "$MARKER" "$CORE_UNIT" "$PANEL_UNIT" \
             "$PACKAGE/lib/hiddify_unifi" "$PACKAGE/deploy" "$PUBLIC"; do
   if [[ ! -e "$path" || -L "$path" ]]; then
@@ -56,7 +61,7 @@ exec 9>"$STATE/.client-control.lock"
 chmod 0600 "$STATE/.client-control.lock"
 flock -w 10 9 || { echo "Hiddify control operation in progress" >&2; exit 1; }
 if systemctl is-active --quiet "$SERVICE"; then
-  echo "Disconnect Hiddify in the VPN Client tab before upgrading" >&2
+  echo "Stop the Hiddify local proxy in Connections before upgrading" >&2
   exit 1
 fi
 if [[ -f "$TUN_UNIT" ]] && systemctl is-active --quiet 'hiddify-unifi-tun@1.service'; then
@@ -115,6 +120,7 @@ restore() {
     systemctl daemon-reload || true
     PYTHONPATH="$PACKAGE/lib" python3 -m hiddify_unifi.panel_routes --sync || true
     systemctl start "$PANEL" || true
+    systemctl start "$TIMER" || true
   fi
   rm -f "$STATE/bin/hiddify-core.new.$$" "$STATE/bin/.hiddify-unifi-core.json.stage"
   rm -rf "$TEMP"
@@ -136,8 +142,9 @@ for unit in hiddify-unifi-client.service hiddify-unifi-panel.service \
 done
 
 # No need to stop or restart native Network, AWG, or any UniFi VPN/PBR objects.
-systemctl stop "$PANEL"
 CHANGED=1
+systemctl stop "$TIMER" "$MAINTAIN"
+systemctl stop "$PANEL"
 install -m 0755 "$SOURCE/src/bin/hiddify-core" "$STATE/bin/hiddify-core.new.$$"
 mv -f "$STATE/bin/hiddify-core.new.$$" "$BIN"
 python3 - "$BIN" "$STATE/bin/.hiddify-unifi-core.json.stage" <<'PY'
@@ -147,7 +154,7 @@ binary, target = map(Path, sys.argv[1:])
 info = {"schema": 1, "owner": "hiddify-unifi-test",
         "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "distribution": "iskyneon/hiddify-unifi",
-        "release": "v0.1.0-alpha.4",
+        "release": "v0.1.0-alpha.5",
         "source_sha": "e2975bc3daf6a7571623637deebd9beb54fcfaba"}
 target.write_text(json.dumps(info, sort_keys=True) + "\n")
 target.chmod(0o600)
@@ -169,8 +176,11 @@ systemctl daemon-reload
 systemctl start "$PANEL"
 systemctl is-active --quiet "$PANEL"
 PYTHONPATH="$PACKAGE/lib" python3 -m hiddify_unifi.panel_routes --sync
+systemctl start "$TIMER"
+PYTHONPATH="$PACKAGE/lib" python3 -m hiddify_unifi.native_ui_sync --sync
 CHANGED=0
-echo "Hiddify UniFi v0.1.0-alpha.4 product upgraded successfully."
+echo "Hiddify UniFi v0.1.0-alpha.5 product upgraded successfully."
 echo "Core, subscriptions UI and control API updated together."
-echo "No UniFi native VPN, PBR, WAN or AmneziaWG configuration changed."
+echo "Existing UniFi VPN/PBR objects, WAN routes and AmneziaWG tunnels preserved."
 echo "Reconnect through the browser; reload the Hiddify page without cache."
+

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Full functional lab CLIENT + web panel: local SOCKS5/HTTP test only.
-# NEVER changes existing UniFi VPN/PBR objects, host routes, or AWG assets.
+# Never changes existing UniFi VPN/PBR objects, host routes, or AWG tunnels.
+# Hiddify manages its native UI and cooperates with an existing shared owner.
 set -Eeuo pipefail
 umask 077
 
@@ -12,7 +13,7 @@ SERVICE="hiddify-unifi-client.service"
 UNIT="/etc/systemd/system/$SERVICE"
 NATIVE_UNIT="/etc/systemd/system/hiddify-unifi-tun@.service"
 VERSION="v6.0.0"
-PRODUCT_VERSION="0.1.0-alpha.4"
+PRODUCT_VERSION="0.1.0-alpha.5"
 SOURCE_SHA="e2975bc3daf6a7571623637deebd9beb54fcfaba"
 BUNDLED_BIN="$SOURCE/src/bin/hiddify-core"
 BUNDLED_MANIFEST="$SOURCE/src/bin/versions.json"
@@ -28,6 +29,10 @@ case "$MODE" in --install|--remove|--status) ;; *) usage >&2; exit 2 ;; esac
 
 if [[ "$MODE" == --status ]]; then
   bash "$SOURCE/deploy/preview.sh" --status || true
+  if [[ -f /opt/hiddify-unifi/lib/hiddify_unifi/__init__.py ]]; then
+    PYTHONPATH=/opt/hiddify-unifi/lib python3 -c 'from hiddify_unifi import __version__; print("Installed Hiddify version:", __version__)'
+    PYTHONPATH="$SOURCE/src" python3 -m hiddify_unifi.native_ui_sync --status
+  fi
   if [[ -f "$UNIT" ]] && command -v systemctl >/dev/null; then
     printf 'Core service: '
     systemctl is-active "$SERVICE" || true
@@ -43,6 +48,9 @@ if [[ "$(id -u)" != 0 ]]; then
   echo "Root required on UniFi gateway" >&2
   exit 1
 fi
+command -v flock >/dev/null || { echo "Required tool missing: flock" >&2; exit 1; }
+exec 8>/run/hiddify-native-lifecycle.lock
+flock -w 60 8 || { echo "Hiddify maintenance is busy; retry this operation" >&2; exit 1; }
 
 if [[ "$MODE" == --remove ]]; then
   # Only remove a service and binary whose marker proves this installer owns
@@ -65,11 +73,7 @@ if (value.get("owner") != "hiddify-unifi-test"
         or hashlib.sha256(binary.read_bytes()).hexdigest() != value.get("sha256")):
     raise SystemExit("Installed core identity changed; refusing removal")
 PY
-  systemctl disable --now "$SERVICE" 2>/dev/null || true
-  # The preview must be successfully removed first so its own nginx block is
-  # restored before deleting the client and static files.
-  bash "$SOURCE/deploy/preview.sh" --remove-readonly
-  PYTHONPATH="$SOURCE/src" python3 -m hiddify_unifi.native_ui --unstage "$STATE"
+  # Complete every service ownership/activity check before removing its UI.
   if [[ -e "$NATIVE_UNIT" || -L "$NATIVE_UNIT" ]]; then
     [[ -f "$NATIVE_UNIT" && ! -L "$NATIVE_UNIT" ]] || {
       echo "Unexpected native TUN service type" >&2; exit 1;
@@ -80,8 +84,35 @@ PY
     if systemctl is-active --quiet 'hiddify-unifi-tun@1.service'; then
       echo "Stop native pilot and disable UniFi VPN/PBR before uninstalling" >&2; exit 1;
     fi
-    rm -f "$NATIVE_UNIT"
   fi
+  for component in hiddify-unifi-panel.service hiddify-unifi-panel-maintain.service \
+                   hiddify-unifi-panel-maintain.timer; do
+    cmp -s "/opt/hiddify-unifi/deploy/$component" "/etc/systemd/system/$component" || {
+      echo "Panel service ownership changed; refusing partial removal" >&2; exit 1;
+    }
+  done
+  # Detach the native UI using the compositor that owns its current assets.
+  # Preserve its source if composition fails, so a failed removal is retryable.
+  UI_BACKUP="$(mktemp -d /tmp/hiddify-ui-remove.XXXXXX)"
+  if [[ -d "$STATE/ui" ]]; then cp -a "$STATE/ui" "$UI_BACKUP/ui"; fi
+  systemctl stop hiddify-unifi-panel-maintain.timer hiddify-unifi-panel-maintain.service
+  if ! PYTHONPATH="$SOURCE/src" python3 -m hiddify_unifi.native_ui --unstage "$STATE" ||
+     ! PYTHONPATH="$SOURCE/src" python3 -m hiddify_unifi.native_ui_sync --sync; then
+    if [[ -d "$UI_BACKUP/ui" ]]; then
+      mkdir -p "$STATE/ui"
+      cp -a "$UI_BACKUP/ui/." "$STATE/ui/"
+    fi
+    rm -rf "$UI_BACKUP"
+    systemctl start hiddify-unifi-panel-maintain.timer || true
+    echo "Native UI removal failed; staged module restored" >&2
+    exit 1
+  fi
+  rm -rf "$UI_BACKUP"
+  systemctl disable --now "$SERVICE" 2>/dev/null || true
+  # The preview must be successfully removed first so its own nginx block is
+  # restored before deleting the client and static files.
+  bash "$SOURCE/deploy/preview.sh" --remove-readonly
+  rm -f "$NATIVE_UNIT"
   rm -f "$UNIT" "$BIN" "$MARKER"
   # No cronet library is bundled in this first pure-Go build.
   systemctl daemon-reload
@@ -99,6 +130,10 @@ if [[ -e "$BIN" || -e "$MARKER" || -e "$UNIT" ||
       -e "$STATE/bin/libcronet.so" ||
       -e /opt/hiddify-unifi/deploy/preview.sh ]]; then
   echo "Existing Hiddify test or preview installation detected; refusing overwrite" >&2
+  exit 1
+fi
+if [[ -e "$NATIVE_UNIT" || -L "$NATIVE_UNIT" ]]; then
+  echo "Unknown native Hiddify TUN systemd unit; refusing to overwrite" >&2
   exit 1
 fi
 # Do not install on an unexpected existing listener.
@@ -162,17 +197,13 @@ binary,marker=map(Path,sys.argv[1:])
 payload={"schema":1,"owner":"hiddify-unifi-test",
          "sha256":hashlib.sha256(binary.read_bytes()).hexdigest(),
          "distribution":"iskyneon/hiddify-unifi",
-         "release":"v0.1.0-alpha.4",
+         "release":"v0.1.0-alpha.5",
          "source_sha":"e2975bc3daf6a7571623637deebd9beb54fcfaba"}
 marker.write_text(json.dumps(payload)+"\n")
 marker.chmod(0o600)
 PY
 
 install -m 0644 "$SOURCE/deploy/$SERVICE" "$UNIT"
-if [[ -e "$NATIVE_UNIT" || -L "$NATIVE_UNIT" ]]; then
-  echo "Unknown native Hiddify TUN systemd unit; refusing to overwrite" >&2
-  exit 1
-fi
 install -m 0644 "$SOURCE/deploy/hiddify-unifi-tun@.service" "$NATIVE_UNIT"
 systemctl daemon-reload
 # The Core remains STOPPED until the administrator presses Connect in the UI.
@@ -185,9 +216,13 @@ bash "$SOURCE/deploy/preview.sh" --install-readonly
 PANEL_INSTALLED=1
 # Keep the client service stopped/disabled on first installation.
 systemctl disable "$SERVICE" >/dev/null 2>&1 || true
+systemctl start hiddify-unifi-panel-maintain.timer
+PYTHONPATH="$SOURCE/src" python3 -m hiddify_unifi.native_ui_sync --sync
 echo
 echo "Hiddify UniFi v$PRODUCT_VERSION TEST CLIENT + WEB PANEL installed."
 echo "Core: installed, stopped until you press Connect."
 echo "Web UI: https://YOUR-UNIFI-GATEWAY/proxy/network/hiddify-native/ui"
-echo "Use: Subscriptions -> Add subscription -> VPN Client -> Connect -> Test HTTPS."
+echo "Use: UniFi Integration -> Stage server -> Preview changes -> Create disabled VPN Client + PBR."
+echo "Local proxy test -> Start local proxy -> Test HTTPS checks a separate loopback listener."
 echo "Native VPN Client/PBR and LAN routing are NOT enabled by this test."
+

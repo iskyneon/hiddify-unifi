@@ -3,9 +3,9 @@
 Only creates DISABLED objects, never sends LAN traffic over a new VPN, never
 changes existing profiles, and refuses to adopt a profile by name alone.
 
-Hardware mutations are intentionally NOT wired to the CLI. This service is
-callable only by a future authenticated local UniFi admin panel. Mock API tests
-exercise create, conflict detection and conservative rollback.
+Hardware mutations are intentionally not wired to the CLI. The authenticated
+local UniFi administrator panel invokes this service after explicit confirmation.
+Mock API tests exercise create, conflict detection and conservative rollback.
 """
 from __future__ import annotations
 
@@ -422,3 +422,4 @@ class NativePilot:
             return {"slot": slot, "state": "rolled-back",
                     "pbr_removed": bool(owned_policy),
                     "profile_removed": bool(owned_profile)}
+

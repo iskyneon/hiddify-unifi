@@ -1,7 +1,7 @@
-"""Install the optional native UniFi module without editing AWG or vendor JS.
+"""Stage Hiddify's native UniFi module in its private product storage.
 
-AWG 0.5.1+ is the sole owner of the UniFi webpack patches. A validated
-Hiddify module is embedded in that shared compositor only when present.
+Native UI synchronization then embeds it using Hiddify's own adapter, or an
+already installed shared UI owner when another product manages those assets.
 """
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ def stage(root: Path, source: Path) -> dict:
     meta = {"schema": 1, "name": "iskyneon/hiddify-unifi", "sha256": digest}
     atomic_write(manifest, (json.dumps(meta, sort_keys=True) + "\n").encode())
     return {"staged": True, "module_sha256": digest,
-            "integration": "AWG managed, not direct vendor patch"}
+            "integration": "Native UI synchronization required"}
 
 
 def unstage(root: Path) -> bool:
@@ -96,3 +96,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

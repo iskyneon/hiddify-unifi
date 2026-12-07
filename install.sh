@@ -2,7 +2,7 @@
 # One-command, SHA256-checked full Hiddify UniFi release. No local compilation.
 set -eu
 umask 077
-VERSION='0.1.0-alpha.4'
+VERSION='0.1.0-alpha.5'
 BASE="https://github.com/iskyneon/hiddify-unifi/releases/download/v$VERSION"
 FILE="hiddify-unifi-v$VERSION.run"
 CHECKSUM="hiddify-unifi-v$VERSION.sha256"
@@ -45,3 +45,4 @@ printf '  ✓ Downloading package\n'
 HID_INSTALL_BANNER=1
 export HID_INSTALL_BANNER
 sh "$WORK/$FILE" "$MODE"
+

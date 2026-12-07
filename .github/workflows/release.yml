@@ -10,6 +10,7 @@ on:
       - "src/build.py"
       - "src/hiddify_unifi/**"
       - "tests/**"
+      - "scripts/create_unifi_ui_fixture.py"
   workflow_dispatch:
 
 permissions:
@@ -20,10 +21,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  VERSION: "0.1.0-alpha.4"
+  VERSION: "0.1.0-alpha.5"
   UPSTREAM_COMMIT: "e2975bc3daf6a7571623637deebd9beb54fcfaba"
-  BUNDLE: "hiddify-unifi-v0.1.0-alpha.4.run"
-  PRODUCT_TAG: "v0.1.0-alpha.4"
+  BUNDLE: "hiddify-unifi-v0.1.0-alpha.5.run"
+  PRODUCT_TAG: "v0.1.0-alpha.5"
 
 jobs:
   product:
@@ -95,7 +96,7 @@ jobs:
           item = data["components"]["hiddify-core"]
           assert item["source_commit"] == "e2975bc3daf6a7571623637deebd9beb54fcfaba"
           item["binary_sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
-          item["product_release"] = "v0.1.0-alpha.4"
+          item["product_release"] = "v0.1.0-alpha.5"
           item["bundled"] = True
           data["architecture"] = "linux/arm64"
           meta.write_text(json.dumps(data, indent=2) + "\n")
@@ -108,6 +109,8 @@ jobs:
           PYTHONPATH=src python3 -m unittest discover -s tests -q
           node --check web/app.js
           node --check web/native-panel.js
+          node scripts/test_standalone_ui.js
+          node scripts/test_native_ui.js
           # The product bundles an actual precompiled Core, backend and browser.
           test -x src/bin/hiddify-core
           bash -n install.sh
@@ -127,28 +130,20 @@ jobs:
           test -f "$RUNNER_TEMP/hiddify-package/package/web/native-panel.js"
           test -f "$RUNNER_TEMP/hiddify-package/package/deploy/product.sh"
           test ! -e "$RUNNER_TEMP/hiddify-package/package/tests"
+          test ! -e "$RUNNER_TEMP/hiddify-package/package/scripts"
           test ! -e "$RUNNER_TEMP/hiddify-package/package/.github"
           test ! -e "$RUNNER_TEMP/hiddify-package/package/src/build.py"
           echo "PASS: no CI tests or source-build tools are distributed to UniFi"
           test -f "$RUNNER_TEMP/hiddify-package/package/src/hiddify_unifi/web_panel.py"
           cmp src/bin/hiddify-core "$RUNNER_TEMP/hiddify-package/package/src/bin/hiddify-core"
           echo "PASS: standalone .run contains precompiled Core and complete Hiddify web app"
-      - name: Simulate package installation and upgrade on isolated ARM64 test runner
+      - name: Verify native .run install, upgrade and removal without Amnezia
         run: |
           set -Eeuo pipefail
           sudo groupadd -f nginx
-          sudo mkdir -p /data/unifi-core/config/http /usr/share/unifi-core/http \
-            /usr/lib/unifi/webapps/ROOT/app-unifi
-          cat > "$RUNNER_TEMP/original-nginx.conf" <<'EOT'
-          # UniFi shared nginx locations
-          # AWG-NATIVE-BEGIN
-          location /proxy/network/awg-native/ { proxy_pass http://unix:/run/awg-native/api.sock:/; }
-          # AWG-NATIVE-END
-          EOT
-          sudo cp "$RUNNER_TEMP/original-nginx.conf" /data/unifi-core/config/http/shared-runnable-network.conf
-          for name in auth security proxy; do
-            echo '# mock UniFi authenticated include' | sudo tee "/usr/share/unifi-core/http/$name.conf" >/dev/null
-          done
+          test ! -e /data/awg-native
+          sudo python3 scripts/create_unifi_ui_fixture.py create --root / \
+            --snapshot "$RUNNER_TEMP/unifi-ui-originals"
           mkdir -p "$RUNNER_TEMP/fake-bin"
           cat > "$RUNNER_TEMP/fake-bin/systemctl" <<'SH'
           #!/bin/sh
@@ -177,12 +172,22 @@ jobs:
           echo "Complete self-extracting installer returned successfully without reading binary payload as shell commands"
           sudo test -f /usr/share/hiddify-unifi-panel/app.js
           sudo test -x /data/hiddify-native/bin/hiddify-core
+          sudo python3 scripts/create_unifi_ui_fixture.py installed --root / \
+            --snapshot "$RUNNER_TEMP/unifi-ui-originals" --version "$VERSION"
+          sudo env PATH="$MOCK_PATH" python3 scripts/create_unifi_ui_fixture.py legacy-ui --root / \
+            --snapshot "$RUNNER_TEMP/unifi-ui-originals" --version "$VERSION"
           sudo env PATH="$MOCK_PATH" sh "dist/$BUNDLE" --upgrade-test
           sudo test -f /usr/share/hiddify-unifi-panel/index.html
-          sudo grep -q '^# AWG-NATIVE-BEGIN' /data/unifi-core/config/http/shared-runnable-network.conf
+          sudo python3 scripts/create_unifi_ui_fixture.py installed --root / \
+            --snapshot "$RUNNER_TEMP/unifi-ui-originals" --version "$VERSION"
           sudo env PATH="$MOCK_PATH" sh "dist/$BUNDLE" --remove-test
-          cmp "$RUNNER_TEMP/original-nginx.conf" /data/unifi-core/config/http/shared-runnable-network.conf
-          echo "PASS: single product install/upgrade/uninstall preserve AmneziaWG routes"
+          sudo python3 scripts/create_unifi_ui_fixture.py restored --root / \
+            --snapshot "$RUNNER_TEMP/unifi-ui-originals"
+          test ! -f /etc/systemd/system/hiddify-unifi-client.service
+          test ! -f /etc/systemd/system/hiddify-unifi-panel.service
+          test ! -f /etc/systemd/system/hiddify-unifi-tun@.service
+          test ! -f /data/hiddify-native/bin/hiddify-core
+          echo "PASS: complete .run natively installs without Amnezia; removal restores exact stock UI and nginx"
       - name: Commit verified ARM64 binary into src/bin
         shell: bash
         run: |
@@ -220,6 +225,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --target "$RELEASE_SHA" \
             --title "Hiddify UniFi v$VERSION" \
-            --notes "All-in-one experimental Hiddify UniFi: compiled ARM64 Core in src/bin, private subscription manager, local proxy client and authenticated UniFi web panel. Includes UniFi CSRF/alias fixes. Native LAN PBR is not active. Uses the Amnezia UniFi packaging architecture." \
+            --notes-file docs/releases/v0.1.0-alpha.5.md \
             --prerelease
           echo "Published complete Hiddify UniFi product release from committed source and binaries."
+

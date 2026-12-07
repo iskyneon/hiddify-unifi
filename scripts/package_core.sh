@@ -53,3 +53,4 @@ NOTICE
 )
 tar -C "$TMP/bundle" -czf "$OUTPUT/hiddify-unifi-core-$VERSION-linux-arm64.tar.gz" .
 echo "Created: $OUTPUT/hiddify-unifi-core-$VERSION-linux-arm64.tar.gz"
+
