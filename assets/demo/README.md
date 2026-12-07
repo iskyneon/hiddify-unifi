@@ -15,7 +15,7 @@ subscription URL or remote server. Buttons modify only its in-memory examples.
 7. Connection and recovery events.
 8. Monitoring settings and installed versions.
 
-All screenshots are captured from Chromium at **1440 × 1000**. The native left
+All screenshots are captured from Chromium at **1440 × 1080**. The native left
 VPN menu stays visible in every frame. The GIF uses the original screenshot
 dimensions and a shared palette, with no text overlays or image scaling.
 

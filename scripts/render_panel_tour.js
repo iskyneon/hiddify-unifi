@@ -30,7 +30,7 @@ for (const [index, script] of [...template.matchAll(/<script>([\s\S]*?)<\/script
 fs.mkdirSync(path.join(output, "screenshots"), {recursive: true});
 fs.mkdirSync(path.join(output, "html"), {recursive: true});
 fs.writeFileSync(path.join(output, "index.html"), template);
-fs.writeFileSync(path.join(output, "README.txt"), "Hiddify UniFi product tour\n\nOpen index.html in a browser to explore the interface. All data and API responses are illustrative and stay in this document. No gateway, subscription or external service is contacted.\n\nThe html directory contains a ready-to-open mockup for each GIF scene. The screenshots directory contains the original 1440 x 1000 PNG captures.\n");
+fs.writeFileSync(path.join(output, "README.txt"), "Hiddify UniFi product tour\n\nOpen index.html in a browser to explore the interface. All data and API responses are illustrative and stay in this document. No gateway, subscription or external service is contacted.\n\nThe html directory contains a ready-to-open mockup for each GIF scene. The screenshots directory contains the original 1440 x 1080 PNG captures.\n");
 async function main() {
   const browser = await chromium.launch({headless: true});
   try {
@@ -38,7 +38,7 @@ async function main() {
       const file = String(index + 1).padStart(2, "0") + "-" + scene.id;
       const htmlPath = path.join(output, "html", file + ".html");
       fs.writeFileSync(htmlPath, template.replace("<body>", '<body data-demo-scene="' + scene.id + '">'));
-      const context = await browser.newContext({viewport: {width: 1440, height: 1000}, deviceScaleFactor: 1, locale: "en-GB", timezoneId: "UTC", reducedMotion: "reduce", colorScheme: "light"});
+      const context = await browser.newContext({viewport: {width: 1440, height: 1080}, deviceScaleFactor: 1, locale: "en-GB", timezoneId: "UTC", reducedMotion: "reduce", colorScheme: "light"});
       const page = await context.newPage(), errors = [];
       page.setDefaultTimeout(15000);
       page.on("pageerror", error => errors.push(error.message));
@@ -57,13 +57,13 @@ async function main() {
       const screenshot = path.join("screenshots", file + ".png");
       await page.screenshot({path: path.join(output, screenshot), fullPage: false, animations: "disabled"});
       Object.assign(scene, {file: screenshot, html: "html/" + file + ".html", geometry});
-      fs.writeFileSync(path.join(output, "manifest.json"), JSON.stringify({width: 1440, height: 1000, scenes}, null, 2) + "\n");
-      if (geometry.width > 1440 || geometry.bottom > 1000) throw new Error(scene.id + " does not fit the capture: " + JSON.stringify(geometry));
-      console.log("Captured " + scene.id + " at 1440 x 1000");
+      fs.writeFileSync(path.join(output, "manifest.json"), JSON.stringify({width: 1440, height: 1080, scenes}, null, 2) + "\n");
+      if (geometry.width > 1440 || geometry.bottom > 1080) throw new Error(scene.id + " does not fit the capture: " + JSON.stringify(geometry));
+      console.log("Captured " + scene.id + " at 1440 x 1080");
       await context.close();
     }
     fs.copyFileSync(path.join(output, scenes[0].file), path.join(output, "panel.png"));
-    fs.writeFileSync(path.join(output, "manifest.json"), JSON.stringify({width: 1440, height: 1000, scenes}, null, 2) + "\n");
+    fs.writeFileSync(path.join(output, "manifest.json"), JSON.stringify({width: 1440, height: 1080, scenes}, null, 2) + "\n");
   } finally { await browser.close(); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });
