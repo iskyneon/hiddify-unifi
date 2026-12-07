@@ -103,30 +103,29 @@ class PanelAuthTests(unittest.TestCase):
         self.assertEqual(status, 404)
         self.assertEqual(len(self.provider.calls), 1)
 
-    def test_same_origin_and_csrf_both_required_for_plan(self):
+    def test_unifi_nginx_csrf_contract_for_plan(self):
         payload = {"slot": 1, "name": "Preview", "target_type": "NETWORK",
                    "target_value": "a" * 24}
         status, _ = self.request("POST", "/plan", self.admin)
         self.assertEqual(status, 403)
-        status, _ = self.request("GET", "/state", self.admin)
-        self.assertEqual(status, 200)
-        token = self.last_csrf
-        self.assertEqual(len(token), 64)
-        self.provider.calls.clear()
+        csrf = {"X-Expected-Csrf-Token": "the-unifi-session-token",
+                "X-Provided-Csrf-Token": "the-unifi-session-token"}
         status, _ = self.request("POST", "/plan",
                                   {**self.admin, **self.csrf,
-                                   "Origin": "https://evil.example.org",
-                                   "X-CSRF-Token": token})
+                                   "X-Expected-Csrf-Token": "the-unifi-session-token",
+                                   "X-Provided-Csrf-Token": "forged"})
         self.assertEqual(status, 403)
-        status, _ = self.request("POST", "/plan",
-                                  {**self.admin, **self.csrf,
-                                   "X-CSRF-Token": "bad-token"})
-        self.assertEqual(status, 403)
-        status, body = self.request("POST", "/plan",
-                                    {**self.admin, **self.csrf, "X-CSRF-Token": token}, payload)
+        status, response = self.request("POST", "/plan",
+                                         {**self.admin, **csrf}, payload)
         self.assertEqual(status, 200)
-        self.assertEqual(body["state"], "planned-only")
-        self.assertEqual(len(self.provider.calls), 1)
+        self.assertEqual(response["state"], "planned-only")
+        self.assertEqual(len([v for v in self.provider.calls if v[0] == "plan"]), 1)
+
+    def test_unifi_nginx_session_token_is_not_replaced(self):
+        status, body = self.request("GET", "/state", self.admin)
+        self.assertEqual(status, 200)
+        self.assertFalse(self.last_csrf)
+        self.assertEqual(body["mode"], "read-only")
 
     def test_no_mutating_endpoints_even_for_admin(self):
         for method in ("PUT", "DELETE", "PATCH"):
@@ -143,7 +142,7 @@ class PanelAuthTests(unittest.TestCase):
         self.request("GET", "/state", self.admin)
         token = self.last_csrf
         status, body = self.request("POST", "/plan",
-                                    {**self.admin, **self.csrf, "X-CSRF-Token": token},
+                                    {**self.admin, **self.csrf, "X-Expected-Csrf-Token": "test-token", "X-Provided-Csrf-Token": "test-token"},
                                     {"subscription": "https://private-url/token"})
         self.assertEqual(status, 400)
         # The handler returns a sanitized error, never the malformed request.
@@ -153,7 +152,7 @@ class PanelAuthTests(unittest.TestCase):
         status, _ = self.request("GET", "/state", self.admin)
         self.assertEqual(status, 200)
         token = self.last_csrf
-        headers = {**self.admin, **self.csrf, "X-CSRF-Token": token}
+        headers = {**self.admin, **self.csrf, "X-Expected-Csrf-Token": "test-token", "X-Provided-Csrf-Token": "test-token"}
         start = {"alias": "test", "endpoint_id": "a" * 16}
         status, body = self.request("POST", "/client/start", headers, start)
         self.assertEqual(status, 200)
@@ -180,7 +179,7 @@ class PanelAuthTests(unittest.TestCase):
                                          **self.csrf, "X-CSRF-Token": "a" * 64})
         self.assertEqual(status, 403)
         self.request("GET", "/state", self.admin)
-        valid = {**self.admin, **self.csrf, "X-CSRF-Token": self.last_csrf}
+        valid = {**self.admin, **self.csrf, "X-Expected-Csrf-Token": "test-token", "X-Provided-Csrf-Token": "test-token"}
         status, response = self.request("POST", "/subscription/add", valid, body)
         self.assertEqual(status, 200)
         self.assertEqual(response["alias"], "demo")
