@@ -130,8 +130,16 @@ def parse_config_with_core(content: bytes, core_binary: str) -> dict:
         raise SubscriptionError("Hiddify Core rejected the subscription")
     if len(result.stdout) > MAX_PARSE:
         raise SubscriptionError("Parsed configuration exceeds 4 MiB")
+    # Upstream CLI prints a diagnostic prefix for structured input. It is
+    # not part of the JSON, and its parse command strips non-outbound fields.
+    output = result.stdout.lstrip()
+    for prefix in (b"Convert using singbox\n", b"Convert using clash\n",
+                   b"Convert using xray json\n"):
+        if output.startswith(prefix):
+            output = output[len(prefix):]
+            break
     try:
-        config = json.loads(result.stdout)
+        config = json.loads(output)
     except (UnicodeError, ValueError) as exc:
         raise SubscriptionError("Hiddify Core returned invalid JSON") from exc
     if not isinstance(config, dict):
