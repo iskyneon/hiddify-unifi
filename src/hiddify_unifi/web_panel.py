@@ -1,7 +1,7 @@
-"""Authenticated local Hiddify control panel with disabled-only provisioning.
+"""Authenticated local Hiddify connection and subscription control panel.
 
-The panel never activates host routing or native UniFi VPN/PBR objects,
-and never discloses subscription URLs. Access is gated by UniFi nginx
+Managed connections use ordinary UniFi VPN profiles; policy assignment stays
+in UniFi. The panel never discloses subscription URLs. Access is gated by UniFi nginx
 auth.conf, which injects the authenticated X-UserId/X-UserRole headers into
 an nginx-group-only UNIX socket. Direct untrusted HTTP access is forbidden.
 """
@@ -16,20 +16,22 @@ import os
 from pathlib import Path
 import re
 import socketserver
+import threading
+import time
 from urllib.parse import urlsplit
 
 from . import __version__
-from .engine import slot_spec, stage_engine_config, EngineConfigError
+from .engine import stage_engine_config, EngineConfigError
 from .bridge import stage_bridge, BridgeError
 from .binding import BindingError
 from .native_dataplane import NativeDataplane, DataplaneError
-from .native import query_native_clients, NativeInventoryError
 from .native_ui_sync import status as native_ui_status
-from .namespace import Namespace, NamespaceError
 from .subscriptions import SubscriptionStore, SubscriptionError
 from .client_runtime import TestClient, ClientError
 from .unifi_api import LocalUniFiAPI, UniFiAPIError, valid_object_id
 from .unifi_pilot import NativePilot, ProvisionError
+from .connections import ConnectionManager, ConnectionError
+from .endpoint import EndpointError
 
 SOCKET_PATH = Path("/run/hiddify-unifi-panel/admin.sock")
 ROOT = Path("/data/hiddify-native")
@@ -41,21 +43,49 @@ class PanelError(ValueError):
     """Sanitized, user-safe errors only."""
 
 
+class _ReadSnapshot:
+    """One read of each native collection per state request, including failures."""
+
+    def __init__(self, api):
+        self.api, self.values, self.failed = api, {}, set()
+
+    def _read(self, name):
+        if name in self.failed:
+            raise UniFiAPIError("UniFi state is temporarily unavailable")
+        if name not in self.values:
+            try:
+                self.values[name] = getattr(self.api, name)()
+            except Exception as error:
+                self.failed.add(name)
+                raise UniFiAPIError("UniFi state is temporarily unavailable") from error
+        return self.values[name]
+
+    def networks(self):
+        return self._read("networks")
+
+    def routes(self):
+        return self._read("routes")
+
+
 class StateProvider:
-    """Local proxy test client state plus read-only UniFi inventory."""
+    """Managed connections and private subscriptions for authenticated admins."""
 
     def __init__(self, root: Path | str = ROOT):
         self.root = Path(root)
         self.client = TestClient(root)
+        self._ui_lock = threading.Lock()
+        self._ui_state = None
+        self._ui_checked = 0
 
     def state(self, owner: dict) -> dict:
-        api = LocalUniFiAPI(owner)
+        backend = LocalUniFiAPI(owner)
+        backend.read_timeout = 4
+        api = _ReadSnapshot(backend)
         backend_ok = False
         targets = []
-        native = None
         try:
             networks = api.networks()
-            # IDs are valid references needed by the explicit LAN selector.
+            # Retained for legacy previews; no LAN is selected by Add connection.
             targets = [
                 {"id": n["_id"], "name": n["name"]}
                 for n in networks
@@ -69,10 +99,6 @@ class StateProvider:
         except (OSError, ValueError):
             targets = []
         try:
-            native = query_native_clients()
-        except (OSError, ValueError):
-            pass
-        try:
             subscriptions = [
                 {"alias": s["alias"], "count": s["count"],
                  "updated_utc": s["updated_utc"]}
@@ -80,68 +106,60 @@ class StateProvider:
             ]
         except (OSError, ValueError, KeyError, TypeError):
             subscriptions = []
-        try:
-            ns = Namespace(self.root).status()
-            namespace = {
-                "exists": bool(ns.get("exists")),
-                "owned": bool(ns.get("owned")),
-                "isolation": ns.get("isolation", "unverified"),
-            }
-        except (OSError, ValueError):
-            namespace = {"exists": False, "owned": False, "isolation": "unavailable"}
-        slots = []
-        for slot in range(1, 5):
-            spec = slot_spec(slot)
-            folder = self.root / "connections" / str(slot)
-            profile, pbr = "not-provisioned", "not-provisioned"
-            if (folder / "unifi-pilot-journal.json").exists():
+        # Asset hashing is a diagnostic, not part of the 3-second connection
+        # poll. Legacy TUN, namespace and SOCKS probes are not run from /state.
+        with self._ui_lock:
+            if self._ui_state is None or time.monotonic() - self._ui_checked >= 30:
                 try:
-                    state = NativePilot(self.root, api).inspect(slot)
-                    profile, pbr = state["native_profile"], state["pbr"]
-                except (OSError, ValueError, KeyError):
-                    profile, pbr = "manual-review", "manual-review"
-            slots.append({
-                "slot": slot, "tun": spec["tun"], "bridge": spec["bridge"],
-                "port": spec["bridge_port"],
-                "engine_staged": (folder / "engine.json").is_file(),
-                "bridge_staged": (folder / "bridge-staging.json").is_file(),
-                "profile": profile, "pbr": pbr,
-            })
-        try:
-            pilot = NativeDataplane(self.root).status()
-        except (OSError, ValueError):
-            pilot = {"state": "unavailable", "traffic_ready": False,
-                     "native_pbr_enabled": False}
-        try:
-            active_slot = NativePilot(self.root, api).inspect(1)
-        except (OSError, ValueError, AttributeError):
-            active_slot = {"state": "unavailable"}
-        try:
-            native_ui = native_ui_status(self.root)
-        except (OSError, ValueError):
-            native_ui = {"state": "unverified", "staged": False,
-                         "embedded_current": False, "served_current": False,
-                         "message": "Native UI verification is unavailable"}
+                    self._ui_state = native_ui_status(self.root)
+                except (OSError, ValueError):
+                    self._ui_state = {"state": "unverified", "staged": False,
+                                      "embedded_current": False, "served_current": False,
+                                      "message": "Native UI verification is unavailable"}
+                self._ui_checked = time.monotonic()
+            native_ui = self._ui_state
+        connections = ConnectionManager(self.root, api).list()
         return {
-            "native_dataplane": pilot,
-            "native_pilot": active_slot,
-            "provision_disabled_supported": True,
+            "connections": connections,
             "version": __version__,
-            "mode": "client-test",
+            "mode": "native-connections",
             "native_ui": native_ui,
             "native_menu_registered": bool(native_ui.get("staged")
                                            and native_ui.get("embedded_current")
                                            and native_ui.get("served_current")),
             "network_api_available": backend_ok,
-            "namespace": namespace,
             "subscriptions": subscriptions,
-            "slots": slots,
-            "native": native,
             "targets": targets,
-            "activation_supported": False,
-            "client": self.client.status(),
+            "activation_supported": True,
             "changes_made": False,
         }
+
+    def connection_action(self, owner: dict, path: str, data: dict) -> dict:
+        """Explicit saved-connection operations, never implicit policy changes."""
+        fields = {
+            "/connections/create": {"name", "alias", "endpoint_id", "enabled"},
+            "/connections/update": {"slot", "connection_id", "name", "alias", "endpoint_id", "enabled"},
+            "/connections/enable": {"slot", "connection_id", "enabled"},
+            "/connections/delete": {"slot", "connection_id"},
+        }
+        if not isinstance(data, dict) or path not in fields or set(data) != fields[path]:
+            raise PanelError("Invalid connection operation or parameters")
+        if "slot" in data and (type(data["slot"]) is not int or not 1 <= data["slot"] <= 4):
+            raise PanelError("Select a saved connection")
+        if "connection_id" in data and (not isinstance(data["connection_id"], str)
+                or not re.fullmatch(r"[a-f0-9]{32}", data["connection_id"])):
+            raise PanelError("Refresh and select the current saved connection")
+        if "enabled" in data and type(data["enabled"]) is not bool:
+            raise PanelError("Choose whether to enable the connection")
+        manager = ConnectionManager(self.root, LocalUniFiAPI(owner))
+        if path == "/connections/create":
+            return manager.create(data["name"], data["alias"], data["endpoint_id"], data["enabled"])
+        if path == "/connections/update":
+            return manager.update(data["slot"], data["name"], data["alias"],
+                                  data["endpoint_id"], data["enabled"], expected_id=data["connection_id"])
+        if path == "/connections/enable":
+            return manager.set_enabled(data["slot"], data["enabled"], expected_id=data["connection_id"])
+        return manager.delete(data["slot"], expected_id=data["connection_id"])
 
     def plan(self, owner: dict, data: dict) -> dict:
         if not isinstance(data, dict) or set(data) != {
@@ -179,6 +197,8 @@ class StateProvider:
             # WireGuard identity would strand native UniFi profiles.
             root = self.root
             folder = root / "connections/1"
+            if (root / "managed/1").exists():
+                raise PanelError("Slot 1 belongs to a saved connection; use its connection controls")
             if (folder / "engine.json").exists() or (folder / "bridge-staging.json").exists():
                 raise PanelError("Slot 1 is already staged; reconcile before changing identity")
             core = root / "bin/hiddify-core"
@@ -340,10 +360,12 @@ def make_handler(provider: StateProvider):
             paths = {"/plan", "/subscription/add", "/subscription/refresh",
                      "/endpoints", "/client/start", "/client/stop", "/client/test",
                      "/native/stage", "/native/plan", "/native/provision-disabled",
-                     "/native/inspect", "/native/rollback-disabled"}
+                     "/native/inspect", "/native/rollback-disabled",
+                     "/connections/create", "/connections/update",
+                     "/connections/enable", "/connections/delete"}
             if self.path not in paths:
                 return self.reply({"error": "Not found"}, 404)
-            if self.path.startswith("/native/") and not _same_origin(self):
+            if self.path.startswith(("/native/", "/connections/")) and not _same_origin(self):
                 return self.reply({"error": "Native UniFi operation requires same-origin admin session"}, 403)
             expected = self.headers.get("X-Expected-Csrf-Token", "")
             provided = self.headers.get("X-Provided-Csrf-Token", "")
@@ -362,12 +384,14 @@ def make_handler(provider: StateProvider):
                     result = provider.plan(owner, data)
                 elif self.path.startswith("/native/"):
                     result = provider.native_action(owner, self.path, data)
+                elif self.path.startswith("/connections/"):
+                    result = provider.connection_action(owner, self.path, data)
                 else:
                     result = provider.client_action(owner, self.path, data)
                 return self.reply(result)
             except (PanelError, ProvisionError, UniFiAPIError, ClientError,
                     SubscriptionError, EngineConfigError, BindingError,
-                    BridgeError, DataplaneError) as exc:
+                    BridgeError, DataplaneError, ConnectionError, EndpointError) as exc:
                 return self.reply({"error": str(exc)}, 400)
             except (ValueError, KeyError, TypeError):
                 return self.reply({"error": "Invalid JSON request"}, 400)
@@ -419,16 +443,16 @@ def serve(socket_path: Path = SOCKET_PATH, root: Path = ROOT):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Hiddify UniFi local test-client control panel")
-    parser.add_argument("--serve-readonly", action="store_true",
-                        help="Listen on the systemd-created UNIX socket; no native UniFi writes")
+    parser = argparse.ArgumentParser(description="Hiddify UniFi connection control panel")
+    parser.add_argument("--serve", "--serve-readonly", dest="serve", action="store_true",
+                        help="Listen on the authenticated systemd-created UNIX socket")
     args = parser.parse_args()
-    if not args.serve_readonly:
-        parser.error("Explicit --serve-readonly is required")
+    if not args.serve:
+        parser.error("Explicit --serve is required")
     try:
         serve()
     except (OSError, ValueError, KeyError) as exc:
-        raise SystemExit("Unable to start isolated Hiddify read-only panel") from exc
+        raise SystemExit("Unable to start authenticated Hiddify panel") from exc
 
 
 if __name__ == "__main__":

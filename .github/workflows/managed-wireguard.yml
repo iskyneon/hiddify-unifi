@@ -7,7 +7,17 @@ on:
       - ".github/workflows/managed-wireguard.yml"
       - "scripts/test_managed_wireguard.py"
       - "src/hiddify_unifi/endpoint.py"
+      - "src/hiddify_unifi/connection_runtime.py"
+      - "src/hiddify_unifi/connections.py"
       - "src/bin/versions.json"
+      - "src/hiddify_unifi/**"
+      - "web/**"
+      - "deploy/**"
+      - "src/build.py"
+      - "scripts/ui_test_support.js"
+      - "scripts/test_native_ui.js"
+      - "scripts/test_standalone_ui.js"
+      - "tests/**"
   workflow_dispatch:
 
 permissions:
@@ -47,3 +57,35 @@ jobs:
           chmod +x src/bin/hiddify-core
           sudo --preserve-env=HIDDIFY_SUBSCRIPTION_URL,HIDDIFY_TRANSPORT,HIDDIFY_DISPOSABLE_CI,GITHUB_ACTIONS,GITHUB_WORKSPACE,RUNNER_TEMP \
             env PYTHONPATH="$GITHUB_WORKSPACE/src" python3 scripts/test_managed_wireguard.py
+
+  package:
+    name: Build reviewable development installer after real packet proof
+    needs: endpoint
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Validate application and build the complete development package
+        run: |
+          set -Eeuo pipefail
+          PYTHONPATH=src python3 -m unittest discover -s tests -q
+          node scripts/test_native_ui.js
+          node scripts/test_standalone_ui.js
+          for script in deploy/*.sh; do bash -n "$script"; done
+          python3 src/build.py
+          cd dist
+          sha256sum -c hiddify-unifi-v0.1.0-alpha.6-dev.1.sha256
+          cd ..
+          sh dist/hiddify-unifi-v0.1.0-alpha.6-dev.1.run --extract "$RUNNER_TEMP/managed-product"
+          test -x "$RUNNER_TEMP/managed-product/package/src/bin/hiddify-core"
+          test -f "$RUNNER_TEMP/managed-product/package/deploy/hiddify-unifi-connections.service"
+          test -f "$RUNNER_TEMP/managed-product/package/src/hiddify_unifi/connections.py"
+          test ! -e "$RUNNER_TEMP/managed-product/package/tests"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hiddify-unifi-managed-development-${{ github.sha }}
+          path: |
+            dist/hiddify-unifi-v0.1.0-alpha.6-dev.1.run
+            dist/hiddify-unifi-v0.1.0-alpha.6-dev.1.sha256
+          if-no-files-found: error
+          retention-days: 14

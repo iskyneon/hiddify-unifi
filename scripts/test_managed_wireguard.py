@@ -24,7 +24,7 @@ import threading
 import time
 
 from hiddify_unifi.endpoint import EndpointError, new_identity, prepare, render
-from hiddify_unifi.engine import render_core_config, slot_spec
+from hiddify_unifi.engine import render_core_config
 from hiddify_unifi.live_test import subscription_from_environment, transport_description
 from hiddify_unifi.subscriptions import SubscriptionStore, endpoints_from_config, parse_config_with_core
 
@@ -311,6 +311,30 @@ def public_startup_fixture(directory: Path, core: Path) -> None:
     pass_check("synthetic production endpoint started before accessing private subscription")
 
 
+def production_health(port: int, identity: dict, native: str):
+    """Use exactly the manager's HTTPS result parser and native WG observer."""
+    from hiddify_unifi.connection_runtime import SystemRuntime, handshake_for, read_native_handshakes
+    runtime = SystemRuntime()
+    result = runtime.probe(port)
+    if (result.get("healthy") is not True
+            or not ipaddress.ip_address(result.get("public_ip", "")).is_global
+            or type(result.get("latency_ms")) is not int):
+        raise ProofError("Production managed HTTPS health contract did not pass")
+
+    def in_native_namespace(argv, **kwargs):
+        # The real native interface lives on the gateway host. This fixture
+        # keeps its default route inside a namespace, so only the observation
+        # location changes; wg arguments/output and production parsing do not.
+        return subprocess.run(["ip", "netns", "exec", native, *argv], env=CLEAN_ENV, **kwargs)
+
+    observed = read_native_handshakes(runner=in_native_namespace)
+    status = handshake_for(identity, observed, time.time())
+    if status.get("native_handshake_state") != "fresh":
+        raise ProofError("Production native handshake observer did not verify the actual kernel peer")
+    pass_check("production HTTPS health returned a public IP/latency and native observer verified fresh WireGuard handshake")
+    return runtime
+
+
 def main() -> int:
     if (os.geteuid() != 0 or os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("HIDDIFY_DISPOSABLE_CI") != "1"
@@ -379,8 +403,12 @@ def main() -> int:
             if len(counters) != 1 or any(int(v) <= 0 for v in counters[0].split()[-2:]):
                 raise ProofError("WireGuard transfer counters did not record bidirectional data")
             pass_check("loopback peer completed authenticated WireGuard handshake and bidirectional transfer")
+            runtime = production_health(selected["health_port"], selected["identity"], native)
             proof.no_local_service_exposure(native)
             proof.stop()
+            stopped_health = runtime.probe(selected["health_port"])
+            if stopped_health != {"healthy": False, "public_ip": None, "latency_ms": None}:
+                raise ProofError("Production health reported connectivity after Core stopped")
             if {path.name for path in (directory / "managed" / "1").iterdir()} != {
                     "core.json", "identity.json", "native-client.conf"}:
                 raise ProofError("Core created unexpected files in the managed connection directory")

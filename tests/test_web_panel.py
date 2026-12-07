@@ -59,6 +59,10 @@ class FakeProvider:
             return {"slot": 1, "state": "rolled-back"}
         return {"slot": 1, "changes_made": False}
 
+    def connection_action(self, owner, path, body):
+        self.calls.append(("connection_action", owner, path, body))
+        return {"slot": body.get("slot", 1), "state": "connecting"}
+
 
 class UnixHTTP(http.client.HTTPConnection):
     def __init__(self, path):
@@ -246,13 +250,28 @@ class PanelAuthTests(unittest.TestCase):
                                   **self.csrf}, {"alias": "test", "endpoint_id": "a" * 16})
         self.assertEqual(status, 403)
 
+    def test_managed_connection_write_requires_same_origin_admin_and_csrf(self):
+        payload = {"slot": 1, "connection_id": "a" * 32, "enabled": True}
+        headers = {**self.admin, "X-Expected-Csrf-Token": "token",
+                   "X-Provided-Csrf-Token": "token"}
+        for bad in (headers, {**headers, **self.csrf, "X-UserRole": "viewer"},
+                    {**headers, **self.csrf, "X-Provided-Csrf-Token": "wrong"}):
+            status, _ = self.request("POST", "/connections/enable", bad, payload)
+            self.assertEqual(status, 403)
+        self.assertEqual(self.provider.calls, [])
+        status, response = self.request("POST", "/connections/enable",
+                                        {**headers, **self.csrf}, payload)
+        self.assertEqual(status, 200)
+        self.assertEqual(response["state"], "connecting")
+        self.assertEqual(self.provider.calls[0][2:], ("/connections/enable", payload))
+
     def test_static_ui_never_uses_innerhtml_to_render_untrusted_names(self):
         base = Path(__file__).resolve().parents[1] / "web"
         html = (base / "index.html").read_text()
         script = (base / "app.js").read_text()
         css = (base / "styles.css").read_text()
         self.assertIn("Hiddify Client", html)
-        self.assertIn("UniFi Integration", html)
+        self.assertIn("Connections", html)
         self.assertIn("textContent", script)
         self.assertNotIn(".innerHTML", script)
         self.assertNotIn("eval(", script)
@@ -280,11 +299,7 @@ class StateProviderTests(unittest.TestCase):
         api = type("FakeAPI", (), {"networks": lambda self: [],
                                    "routes": lambda self: []})()
         with tempfile.TemporaryDirectory() as temp, \
-             patch("hiddify_unifi.web_panel.LocalUniFiAPI", lambda _: api), \
-             patch("hiddify_unifi.web_panel.Namespace.status", return_value={}), \
-             patch("hiddify_unifi.web_panel.NativeDataplane.status", return_value={}), \
-             patch("hiddify_unifi.web_panel.TestClient.status", return_value={}), \
-             patch("hiddify_unifi.web_panel.query_native_clients", return_value={}):
+             patch("hiddify_unifi.web_panel.LocalUniFiAPI", lambda _: api):
             for state, embedded, served, expected in (
                     ("current", True, True, True),
                     ("stale", False, True, False),
@@ -308,25 +323,35 @@ class StateProviderTests(unittest.TestCase):
                 {"_id": "../invalid", "name": "Invalid", "purpose": "corporate"},
                 {"_id": "b" * 24, "name": "Existing AWG", "purpose": "vpn-client"},
             ]})()
-            class FakeNamespace:
-                def __init__(self, root): pass
-                def status(self): return {"exists": False, "owned": False,
-                                          "isolation": "unverified"}
-            with patch("hiddify_unifi.web_panel.LocalUniFiAPI", lambda owner: fake), \
-                 patch("hiddify_unifi.web_panel.Namespace", FakeNamespace), \
-                 patch("hiddify_unifi.web_panel.query_native_clients",
-                       lambda: {"native_clients": 2, "awg_range_occupied": [52001],
-                                "hiddify_range_occupied": [], "free_client_profiles": 2}):
+            with patch("hiddify_unifi.web_panel.LocalUniFiAPI", lambda owner: fake):
                 state = StateProvider(temp).state({"id": "owner", "role": "owner"})
             self.assertTrue(state["network_api_available"])
             self.assertEqual(state["targets"], [
                 {"id": "a" * 24, "name": "Office"},
                 {"id": "11111111-2222-4333-8444-555555555555", "name": "VLAN"},
             ])
-            self.assertEqual(len(state["slots"]), 4)
-            self.assertEqual(state["mode"], "client-test")
-            self.assertFalse(state["activation_supported"])
+            self.assertEqual(state["connections"], [])
+            self.assertEqual(state["mode"], "native-connections")
+            self.assertTrue(state["activation_supported"])
             self.assertNotIn("SECRET_SHOULD_NOT_APPEAR", json.dumps(state))
+
+    def test_connection_poll_uses_one_native_snapshot_and_no_legacy_runtime_probes(self):
+        class FakeAPI:
+            def __init__(self): self.calls = []
+            def networks(self): self.calls.append("networks"); return []
+            def routes(self): self.calls.append("routes"); return []
+        api = FakeAPI()
+        with tempfile.TemporaryDirectory() as temp, \
+             patch("hiddify_unifi.web_panel.LocalUniFiAPI", lambda _: api), \
+             patch("hiddify_unifi.web_panel.native_ui_status", return_value={}) as ui, \
+             patch("hiddify_unifi.web_panel.NativeDataplane.status", side_effect=AssertionError("Legacy runtime poll")), \
+             patch("hiddify_unifi.web_panel.NativePilot.inspect", side_effect=AssertionError("Legacy pilot poll")), \
+             patch("hiddify_unifi.web_panel.TestClient.status", side_effect=AssertionError("Legacy proxy poll")):
+            provider = StateProvider(temp)
+            for _ in range(2):
+                self.assertEqual(provider.state({"id": "owner", "role": "owner"})["connections"], [])
+            self.assertEqual(api.calls, ["networks", "routes", "networks", "routes"])
+            self.assertEqual(ui.call_count, 1)
 
     def test_stage_preview_provision_and_rollback_with_network_11_ids(self):
         """Exercise the real panel/provider/pilot path with only external IO faked."""

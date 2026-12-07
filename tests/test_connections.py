@@ -1,0 +1,390 @@
+"""Managed lifecycle: native identity, ambiguous writes and local rollback."""
+import base64
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from hiddify_unifi import connections as managed
+from hiddify_unifi.bridge import configs
+from hiddify_unifi.endpoint import OWNER as IDENTITY_OWNER
+from hiddify_unifi.engine import slot_spec
+from hiddify_unifi.unifi_api import UniFiRejectedError
+
+A, B = "a" * 16, "b" * 16
+
+
+def key(number):
+    return base64.b64encode(bytes([number]) * 32).decode()
+
+
+def render(root, slot, alias, endpoint_id, existing_identity=None):
+    identity = existing_identity or {"schema": 1, "owner": IDENTITY_OWNER, "slot": slot,
+                                    "client_private_key": key(slot * 4 + 1), "client_public_key": key(slot * 4 + 2),
+                                    "bridge_private_key": key(slot * 4 + 3), "bridge_public_key": key(slot * 4 + 4)}
+    native, _ = configs(slot, (identity["client_private_key"], identity["client_public_key"]),
+                        (identity["bridge_private_key"], identity["bridge_public_key"]))
+    return {"config": json.dumps({"selected": endpoint_id}).encode(), "identity": identity,
+            "native_config": native, "metadata": {"name": "Server " + endpoint_id[0], "protocol": "vless"},
+            "health_port": 53100 + slot}
+
+
+def udapi(network):
+    private, address, public, endpoint = managed.config_identity(network["wireguard_client_configuration_file"])
+    host, port = endpoint.split(":")
+    return {"privateKey": private, "interfaceIPs": [address], "enabled": network["enabled"],
+            "remotePeers": [{"address": host, "port": int(port), "publicKey": public}]}
+
+
+class FakeAPI:
+    def __init__(self):
+        self.items, self.policies, self.calls = [], [], []
+        self.fail_create = ""
+        self.create_hook = None
+        self.last_payload = None
+        self.inventory_error = False
+        self.reject_update = False
+        self.next_id = 1
+
+    def networks(self):
+        if self.inventory_error:
+            raise RuntimeError("secret native response")
+        return copy.deepcopy(self.items)
+
+    def routes(self):
+        return copy.deepcopy(self.policies)
+
+    def commit(self, payload):
+        record = {**copy.deepcopy(payload), "_id": format(self.next_id, "024x")}
+        self.next_id += 1
+        self.items.append(record)
+        return copy.deepcopy(record)
+
+    def create_managed_network(self, payload):
+        self.calls.append(("create",))
+        self.last_payload = copy.deepcopy(payload)
+        if self.create_hook:
+            self.create_hook()
+        if self.fail_create == "before":
+            raise TimeoutError("secret remote address")
+        if self.fail_create == "rejected":
+            raise UniFiRejectedError("UniFi rejected the request (HTTP 400)")
+        result = self.commit(payload)
+        if self.fail_create == "rejected-after":
+            raise UniFiRejectedError("UniFi rejected the request (HTTP 409)")
+        if self.fail_create == "after":
+            raise TimeoutError("response was lost")
+        return result
+
+    def update_managed_network(self, identifier, name, enabled):
+        self.calls.append(("update", identifier, name, enabled))
+        if self.reject_update:
+            raise UniFiRejectedError("UniFi rejected the request (HTTP 400)")
+        record = next(n for n in self.items if n["_id"] == identifier)
+        record.update(name=name, enabled=enabled)
+        return {"_id": identifier}
+
+    def delete_network(self, identifier):
+        self.calls.append(("delete", identifier))
+        self.items = [n for n in self.items if n["_id"] != identifier]
+
+    def native(self):
+        return [udapi(n) for n in self.items if managed.config_identity(n.get("wireguard_client_configuration_file"))]
+
+
+class FakeRuntime:
+    def __init__(self, root):
+        self.root, self.running, self.calls = root, set(), []
+        self.fail_endpoint = None
+        self.healthy = True
+        self.exit_after_probe = False
+        self.probe_hook = None
+
+    def active(self, slot):
+        return slot in self.running
+
+    def start(self, slot):
+        self.calls.append(("start", slot))
+        config = json.loads((self.root / "managed" / str(slot) / "core.json").read_bytes())
+        if config["selected"] == self.fail_endpoint:
+            raise managed.ConnectionError("Core failed to start")
+        self.running.add(slot)
+
+    def stop(self, slot):
+        self.calls.append(("stop", slot))
+        self.running.discard(slot)
+
+    def probe(self, port):
+        # A second descriptor must acquire the global metadata lock even while
+        # this potentially slow health request is running.
+        with managed.locked(self.root, timeout=0):
+            pass
+        self.calls.append(("probe", port))
+        if self.probe_hook:
+            self.probe_hook()
+        if self.exit_after_probe:
+            self.running.clear()
+        return {"healthy": self.healthy, "public_ip": "203.0.113.8" if self.healthy else None,
+                "latency_ms": 19 if self.healthy else None}
+
+
+class ManagedConnectionsTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.api = FakeAPI()
+        self.runtime = FakeRuntime(self.root)
+        self.now = 1000
+        self.manager = managed.ConnectionManager(self.root, self.api, renderer=render, runtime=self.runtime,
+                                                 native_reader=self.api.native, clock=lambda: self.now)
+
+    def create(self, enabled=True):
+        return self.manager.create("Home VPN", "main", A, enabled)
+
+    def test_create_probes_and_provisions_one_enabled_native_profile_privately(self):
+        result = self.create()
+        self.assertEqual(result["state"], "connecting")
+        self.assertTrue(result["enabled"])
+        self.assertEqual(len(self.api.items), 1)
+        self.assertEqual(self.api.items[0]["interface_mtu"], 1280)
+        self.assertEqual(self.api.policies, [])
+        self.assertEqual(self.api.calls, [("create",)])
+        record = managed.read_record(self.root, 1)
+        self.assertIsNone(record["transaction"])
+        for path in (self.root / "managed/1").iterdir():
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(key(5), json.dumps(self.manager.list()))
+        self.assertNotIn("native-client.conf", json.dumps(result))
+
+    def test_create_disabled_checks_remote_then_stops_without_policies(self):
+        result = self.create(False)
+        self.assertEqual(result["state"], "disabled")
+        self.assertFalse(self.api.items[0]["enabled"])
+        self.assertFalse(self.runtime.running)
+        self.assertIn(("probe", 53101), self.runtime.calls)
+
+    def test_legacy_and_native_ports_are_reserved_without_adoption(self):
+        (self.root / "connections/1").mkdir(parents=True)
+        foreign = render(self.root, 2, "main", A)
+        self.api.commit({"purpose": "vpn-client", "vpn_type": "wireguard-client", "enabled": False,
+                         "wireguard_client_configuration_file": foreign["native_config"]})
+        result = self.create()
+        self.assertEqual(result["slot"], 3)
+        self.assertFalse((self.root / "managed/1").exists())
+        self.assertFalse((self.root / "managed/2").exists())
+
+    def test_active_capacity_counts_foreign_vpns_but_allows_disabled_creation(self):
+        self.api.items = [{"_id": format(100 + index, "024x"), "purpose": "vpn-client", "enabled": True} for index in range(4)]
+        with self.assertRaisesRegex(managed.ConnectionError, "four active"):
+            self.create()
+        self.assertFalse(self.api.calls)
+        result = self.create(False)
+        self.assertFalse(result["enabled"])
+        with self.assertRaisesRegex(managed.ConnectionError, "four active"):
+            self.manager.set_enabled(1, True)
+        for item in self.api.items:
+            item["enabled"] = False
+        self.assertTrue(self.manager.set_enabled(1, True)["enabled"])
+
+    def test_lost_post_response_is_recovered_by_identity_without_duplicate(self):
+        self.api.fail_create = "after"
+        result = self.create()
+        self.assertEqual(result["network_id"], self.api.items[0]["_id"])
+        self.manager.list()
+        self.assertEqual(self.api.calls.count(("create",)), 1)
+
+    def test_definitive_rejection_reclaims_only_after_absent_identity_readback(self):
+        self.api.fail_create = "rejected"
+        with self.assertRaisesRegex(managed.ConnectionError, "UniFi rejected"):
+            self.create()
+        self.assertFalse((self.root / "managed/1").exists())
+        self.assertFalse(self.runtime.running)
+        self.api.fail_create = "rejected-after"
+        result = self.create()
+        self.assertEqual(result["network_id"], self.api.items[0]["_id"])
+        self.assertEqual(len(self.api.items), 1)
+
+    def test_stale_browser_identity_cannot_mutate_another_connection_reusing_the_slot(self):
+        old = self.create()
+        self.manager.delete(1, expected_id=old["connection_id"])
+        new = self.create()
+        self.assertNotEqual(old["connection_id"], new["connection_id"])
+        before = list(self.api.calls)
+        for operation in (lambda: self.manager.update(1, "Wrong", "main", B, True, expected_id=old["connection_id"]),
+                          lambda: self.manager.set_enabled(1, False, expected_id=old["connection_id"]),
+                          lambda: self.manager.delete(1, expected_id=old["connection_id"])):
+            with self.assertRaisesRegex(managed.ConnectionError, "replaced"):
+                operation()
+        self.assertEqual(self.api.calls, before)
+        self.assertEqual(self.manager.status(1)["connection_id"], new["connection_id"])
+
+    def test_uncertain_post_is_never_retried_and_later_readback_attaches_it(self):
+        self.api.fail_create = "before"
+        with self.assertRaisesRegex(managed.ConnectionError, "could not be verified"):
+            self.create()
+        record = managed.read_record(self.root, 1)
+        self.assertTrue(record["transaction"]["post_attempted"])
+        with self.assertRaisesRegex(managed.ConnectionError, "incomplete"):
+            self.create()
+        self.api.commit(self.api.last_payload)
+        result = self.manager.list()[0]
+        self.assertEqual(result["network_id"], self.api.items[0]["_id"])
+        self.assertEqual(self.api.calls.count(("create",)), 1)
+
+    def test_delete_cannot_race_a_native_post_and_orphan_its_profile(self):
+        def while_posting():
+            with self.assertRaisesRegex(managed.ConnectionError, "operation is running"):
+                self.manager.delete(1)
+            self.assertTrue((self.root / "managed/1/identity.json").exists())
+        self.api.create_hook = while_posting
+        result = self.create()
+        self.assertEqual(result["network_id"], self.api.items[0]["_id"])
+
+    def test_cancelling_unknown_post_retains_identity_even_if_current_inventory_is_empty(self):
+        self.api.fail_create = "before"
+        with self.assertRaises(managed.ConnectionError):
+            self.create()
+        result = self.manager.delete(1)
+        self.assertEqual(result["state"], "deleting")
+        self.assertFalse(self.runtime.running)
+        self.assertTrue((self.root / "managed/1/identity.json").exists())
+        self.api.commit(self.api.last_payload)
+        self.assertEqual(self.manager.list()[0]["state"], "deleting")
+        result = self.manager.delete(1)
+        self.assertTrue(result["deleted"])
+        self.assertEqual(self.api.calls.count(("create",)), 1)
+
+    def test_server_change_preserves_native_id_and_every_wireguard_key(self):
+        first = self.create()
+        path = self.root / "managed/1"
+        keys, native = (path / "identity.json").read_bytes(), (path / "native-client.conf").read_bytes()
+        result = self.manager.update(1, "New name", "main", B, True)
+        self.assertEqual(result["network_id"], first["network_id"])
+        self.assertEqual((path / "identity.json").read_bytes(), keys)
+        self.assertEqual((path / "native-client.conf").read_bytes(), native)
+        self.assertEqual(json.loads((path / "core.json").read_bytes())["selected"], B)
+        self.assertEqual(len(self.api.items), 1)
+        self.assertEqual(self.api.items[0]["name"], "New name")
+
+    def test_failed_server_start_restores_previous_core_and_selection(self):
+        self.create()
+        before = (self.root / "managed/1/core.json").read_bytes()
+        self.runtime.fail_endpoint = B
+        with self.assertRaisesRegex(managed.ConnectionError, "previous configuration was restored"):
+            self.manager.update(1, "Broken server", "main", B, True)
+        self.assertEqual((self.root / "managed/1/core.json").read_bytes(), before)
+        record = managed.read_record(self.root, 1)
+        self.assertEqual(record["endpoint_id"], A)
+        self.assertIsNone(record["transaction"])
+        self.assertIn(1, self.runtime.running)
+        self.assertEqual(self.api.calls, [("create",)])
+
+    def test_failed_last_ownership_read_before_put_restores_local_config_and_remains_editable(self):
+        self.create()
+        core = (self.root / "managed/1/core.json").read_bytes()
+        original_read = self.api.networks
+        def fail_only_at_mutation_boundary():
+            transaction = managed.read_record(self.root, 1).get("transaction") or {}
+            if transaction.get("kind") == "update" and not transaction.get("submitted"):
+                raise TimeoutError("private server response")
+            return original_read()
+        self.api.networks = fail_only_at_mutation_boundary
+        with self.assertRaisesRegex(managed.ConnectionError, "previous local configuration was restored"):
+            self.manager.update(1, "Renamed", "main", B, True)
+        self.assertEqual(self.api.calls, [("create",)])
+        self.assertIsNone(managed.read_record(self.root, 1)["transaction"])
+        self.assertEqual((self.root / "managed/1/core.json").read_bytes(), core)
+        self.api.networks = original_read
+        self.assertFalse(self.manager.set_enabled(1, False)["enabled"])
+
+    def test_definitively_rejected_put_restores_previous_selection_and_engine(self):
+        self.create()
+        self.api.reject_update = True
+        with self.assertRaisesRegex(managed.ConnectionError, "UniFi rejected the update"):
+            self.manager.update(1, "Renamed", "main", B, False)
+        record = managed.read_record(self.root, 1)
+        self.assertIsNone(record["transaction"])
+        self.assertEqual(record["endpoint_id"], A)
+        self.assertTrue(record["enabled"])
+        self.assertIn(1, self.runtime.running)
+        self.assertEqual(self.api.items[0]["name"], "Home VPN")
+
+    def test_delete_rechecks_ownership_after_the_policy_read(self):
+        created = self.create()
+        replacement = render(self.root, 2, "main", B)["native_config"]
+        def replace_while_reading_policies():
+            self.api.items[0]["wireguard_client_configuration_file"] = replacement
+            return []
+        self.api.routes = replace_while_reading_policies
+        with self.assertRaisesRegex(managed.ConnectionError, "no profile was deleted"):
+            self.manager.delete(1, expected_id=created["connection_id"])
+        self.assertEqual(self.api.calls, [("create",)])
+        self.assertEqual(self.api.items[0]["wireguard_client_configuration_file"], replacement)
+        self.assertTrue((self.root / "managed/1/identity.json").exists())
+
+    def test_native_ownership_is_rechecked_before_update_or_delete(self):
+        self.create()
+        self.api.items[0]["wireguard_client_configuration_file"] = self.api.items[0]["wireguard_client_configuration_file"].replace(key(5), key(99))
+        with self.assertRaisesRegex(managed.ConnectionError, "identity changed"):
+            self.manager.set_enabled(1, False)
+        with self.assertRaisesRegex(managed.ConnectionError, "identity changed"):
+            self.manager.delete(1)
+        self.assertEqual(self.api.calls, [("create",)])
+
+    def test_disable_keeps_policies_and_delete_refuses_even_disabled_references(self):
+        created = self.create()
+        self.api.policies = [{"_id": "b" * 24, "network_id": created["network_id"], "enabled": False,
+                              "description": "My LAN", "kill_switch_enabled": True}]
+        before = copy.deepcopy(self.api.policies)
+        self.manager.set_enabled(1, False)
+        self.assertFalse(self.runtime.running)
+        self.assertEqual(self.api.policies, before)
+        with self.assertRaisesRegex(managed.ConnectionError, "traffic policies"):
+            self.manager.delete(1)
+        self.assertEqual(len(self.api.items), 1)
+
+    def test_delete_waits_for_actual_native_disappearance_before_local_cleanup(self):
+        self.create()
+        lingering = self.api.native()
+        self.manager.native_reader = lambda: lingering
+        result = self.manager.delete(1)
+        self.assertEqual(result["state"], "deleting")
+        self.assertTrue((self.root / "managed/1/identity.json").exists())
+        self.assertFalse(self.api.items)
+        self.manager.native_reader = lambda: []
+        self.assertTrue(self.manager.delete(1)["deleted"])
+        self.assertFalse((self.root / "managed/1").exists())
+
+    def test_good_proxy_response_after_owned_core_exit_does_not_create_profile(self):
+        self.runtime.exit_after_probe = True
+        with self.assertRaisesRegex(managed.ConnectionError, "preparation failed"):
+            self.create()
+        self.assertEqual(self.api.calls, [])
+        self.assertFalse((self.root / "managed/1").exists())
+
+    def test_corrupt_slot_is_reported_without_hiding_other_connections(self):
+        self.create()
+        second = self.root / "managed/2"
+        second.mkdir()
+        (second / "connection.json").write_text("not JSON")
+        result = self.manager.list()
+        self.assertEqual([row["slot"] for row in result], [1, 2])
+        self.assertEqual(result[1]["state"], "conflict")
+        self.assertEqual(result[0]["network_id"], self.api.items[0]["_id"])
+
+    def test_missing_committed_file_proof_cannot_be_treated_as_unsubmitted_preparation(self):
+        self.create()
+        record = managed.read_record(self.root, 1)
+        record.pop("files")
+        (self.root / "managed/1/connection.json").write_text(json.dumps(record))
+        with self.assertRaisesRegex(managed.ConnectionError, "ownership record"):
+            self.manager.delete(1)
+        self.assertEqual(len(self.api.items), 1)
+        self.assertTrue((self.root / "managed/1/identity.json").exists())
+        self.assertEqual(self.api.calls, [("create",)])
+
+
+if __name__ == "__main__":
+    unittest.main()

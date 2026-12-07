@@ -1,0 +1,29 @@
+[Unit]
+Description=Hiddify UniFi saved connection manager
+Documentation=https://github.com/iskyneon/hiddify-unifi
+Wants=network-online.target
+After=network-online.target unifi.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+UMask=0077
+Environment=PYTHONPATH=/opt/hiddify-unifi/lib
+ExecStart=/usr/bin/python3 -m hiddify_unifi.connection_runtime --root /data/hiddify-native
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ReadWritePaths=/data/hiddify-native
+MemoryMax=192M
+
+[Install]
+WantedBy=multi-user.target

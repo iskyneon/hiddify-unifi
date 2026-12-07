@@ -1,5 +1,5 @@
 [Unit]
-Description=Hiddify UniFi experimental functional test-client web panel
+Description=Hiddify UniFi authenticated connection control panel
 After=network-online.target nginx.service unifi.service
 Wants=network-online.target
 
@@ -11,7 +11,7 @@ RuntimeDirectory=hiddify-unifi-panel
 RuntimeDirectoryMode=0750
 UMask=0077
 Environment=PYTHONPATH=/opt/hiddify-unifi/lib
-ExecStart=/usr/bin/python3 -m hiddify_unifi.web_panel --serve-readonly
+ExecStart=/usr/bin/python3 -m hiddify_unifi.web_panel --serve
 Restart=on-failure
 RestartSec=8
 TimeoutStopSec=15
@@ -28,3 +28,4 @@ MemoryMax=128M
 
 [Install]
 WantedBy=multi-user.target
+

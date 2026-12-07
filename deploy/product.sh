@@ -4,8 +4,8 @@ set -Eeuo pipefail
 SELF="$(cd -- "$(dirname -- "$0")" && pwd)"
 ROOT="$(cd -- "$SELF/.." && pwd)"
 . "$ROOT/deploy/console.sh"
-hid_init "0.1.0-alpha.5"
-MODE="--install-test"
+hid_init "0.1.0-alpha.6-dev.1"
+MODE="--install"
 if [[ "$#" -gt 0 ]]; then MODE="$1"; fi
 [[ "$#" -le 1 ]] || { echo "One operation at a time" >&2; exit 2; }
 
@@ -33,11 +33,11 @@ report_location() {
   else
     hid_note "Hiddify page: /proxy/network/hiddify-native/ui"
     hid_note "Native VPN tab is not verified; inspect the native UI status reported by --status."
-    hid_note "Use UniFi Integration in the Hiddify page to create a disabled VPN Client."
+    hid_note "Use Connections → Add connection to create a native VPN Client."
   fi
 }
 case "$MODE" in
-  --install-test)
+  --install|--install-test)
     hid_run "Checking compatibility" bash "$ROOT/deploy/preview.sh" --check
     hid_run "Checking existing VPN profiles" check_profiles
     hid_run "Installing components" bash "$ROOT/deploy/test-client.sh" --install
@@ -45,7 +45,7 @@ case "$MODE" in
     hid_success "Panel installed"
     report_location
     ;;
-  --upgrade-test)
+  --upgrade|--upgrade-test)
     hid_run "Checking compatibility" bash "$ROOT/deploy/preview.sh" --check
     hid_run "Checking existing VPN profiles" check_profiles
     hid_run "Updating components" bash "$ROOT/deploy/upgrade-product.sh"
@@ -61,13 +61,13 @@ case "$MODE" in
   --status)
     bash "$ROOT/deploy/test-client.sh" --status
     ;;
-  --remove-test)
+  --remove|--remove-test)
     hid_run "Removing Hiddify components" bash "$ROOT/deploy/test-client.sh" --remove
-    hid_success "Hiddify test client removed"
+    hid_success "Hiddify components removed"
     ;;
   --help)
-    hid_note "Hiddify Client for UniFi · v0.1.0-alpha.5"
-    hid_note "Options: --install-test --upgrade-test --status --remove-test --check"
+    hid_note "Hiddify Client for UniFi · v0.1.0-alpha.6-dev.1"
+    hid_note "Options: --install --upgrade --status --remove --check"
     ;;
   *)
     echo "Unsupported Hiddify UniFi operation: $MODE" >&2

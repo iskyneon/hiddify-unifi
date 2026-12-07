@@ -29,6 +29,16 @@ class UniFiAPIError(ValueError):
     """Sanitized API error: responses may contain configuration secrets."""
 
 
+class UniFiRejectedError(UniFiAPIError):
+    """An explicit rejection, distinguishable from a lost write response.
+
+    Callers still reconcile native identity before cleaning up local state.
+    A timeout, server error or malformed response never carries this flag.
+    """
+
+    request_rejected = True
+
+
 def valid_object_id(value: object) -> bool:
     """Accept only the two UniFi identifier formats, without normalizing IDs."""
     return isinstance(value, str) and _OBJECT_ID.fullmatch(value) is not None
@@ -129,26 +139,28 @@ class LocalUniFiAPI:
                 or role not in _ADMIN_ROLES):
             raise UniFiAPIError("Verified UniFi administrator identity required")
         self.__owner_id, self.__role = user_id, role
+        self.read_timeout = 30
 
     def _request(self, method: str, resource: str, body: dict | None = None,
                  identifier: str | None = None) -> object:
         allowed = {
             ("GET", "networks"), ("GET", "routes"),
             ("POST", "networks"), ("POST", "routes"),
+            ("PUT", "networks"),
             ("DELETE", "networks"), ("DELETE", "routes"),
         }
         if (method, resource) not in allowed:
             raise UniFiAPIError("Unsupported UniFi API operation")
         base = NETWORK_PATH if resource == "networks" else ROUTE_PATH
         if identifier is not None:
-            if method != "DELETE":
+            if method not in ("DELETE", "PUT"):
                 raise UniFiAPIError("Unexpected UniFi API identifier")
             path = base + "/" + object_id(identifier)
         else:
-            if method == "DELETE":
-                raise UniFiAPIError("Delete requires verified object identity")
+            if method in ("DELETE", "PUT"):
+                raise UniFiAPIError("Update or delete requires verified object identity")
             path = base
-        if (method == "POST") != (body is not None) or (
+        if (method in ("POST", "PUT")) != (body is not None) or (
                 body is not None and not isinstance(body, dict)):
             raise UniFiAPIError("Invalid UniFi request payload")
         csrf = secrets.token_hex(24)
@@ -159,12 +171,15 @@ class LocalUniFiAPI:
             "X-Expected-Csrf-Token": csrf,
             "X-Provided-Csrf-Token": csrf,
         }
-        client = http.client.HTTPConnection("127.0.0.1", 8081, timeout=30)
+        client = http.client.HTTPConnection("127.0.0.1", 8081,
+                                            timeout=self.read_timeout if method == "GET" else 30)
         try:
             client.request(method, path, None if body is None else json.dumps(body),
                            headers)
             response = client.getresponse()
             raw = response.read(MAX_RESPONSE + 1)
+            if response.status in (400, 401, 403, 404, 409, 422):
+                raise UniFiRejectedError("UniFi rejected the request (HTTP " + str(response.status) + ")")
             if response.status >= 300 or len(raw) > MAX_RESPONSE:
                 raise UniFiAPIError("UniFi rejected the request; check local console")
             if not raw:
@@ -197,6 +212,50 @@ class LocalUniFiAPI:
     def create_route(self, payload: dict) -> dict:
         validate_disabled_payload("routes", payload)
         return extract_created(self._request("POST", "routes", payload), "traffic route")
+
+    def create_managed_network(self, payload: dict) -> dict:
+        """Create a connection after its manager has saved its exact WG identity.
+
+        Kept separate from the legacy disabled-only pilot API. This method has
+        no policy, route, WAN, or arbitrary configuration update surface.
+        """
+        if not isinstance(payload, dict) or type(payload.get("enabled")) is not bool:
+            raise UniFiRejectedError("A native connection needs an explicit enabled state")
+        allowed = {"name", "enabled", "purpose", "vpn_type", "wireguard_client_mode",
+                   "wireguard_client_configuration_file",
+                   "wireguard_client_configuration_filename", "interface_mtu_enabled",
+                   "interface_mtu", "mss_clamp", "mss_clamp_ipv6"}
+        if set(payload) - allowed:
+            raise UniFiRejectedError("Unexpected managed VPN configuration fields")
+        name = payload.get("name")
+        if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 64
+                or any(ord(char) < 32 or ord(char) == 127 for char in name)):
+            raise UniFiRejectedError("Enter a valid VPN connection name")
+        try:
+            validate_disabled_payload("networks", {**payload, "enabled": False})
+        except UniFiAPIError as error:
+            raise UniFiRejectedError(str(error)) from error
+        if (payload.get("interface_mtu_enabled") is not True
+                or payload.get("interface_mtu") != 1280
+                or payload.get("mss_clamp") != "auto"
+                or payload.get("mss_clamp_ipv6") != "auto"):
+            raise UniFiRejectedError("Managed VPN requires its supported MTU settings")
+        return extract_created(self._request("POST", "networks", payload), "network")
+
+    def update_managed_network(self, identifier: str, name: str, enabled: bool) -> dict:
+        """Change only the display name and enabled flag of a verified profile.
+
+        The connection manager must verify ownership from the complete local
+        WireGuard identity immediately before calling this method.
+        """
+        identifier = object_id(identifier)
+        if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 64
+                or any(ord(char) < 32 or ord(char) == 127 for char in name)
+                or type(enabled) is not bool):
+            raise UniFiAPIError("Invalid managed VPN settings")
+        return extract_created(self._request(
+            "PUT", "networks", {"_id": identifier, "name": name, "enabled": enabled},
+            identifier=identifier), "network")
 
     def delete_network(self, identifier: str) -> None:
         self._request("DELETE", "networks", identifier=object_id(identifier))

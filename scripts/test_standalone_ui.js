@@ -1,133 +1,76 @@
 "use strict";
-// Exercise the distributed browser script against a small DOM and fake API.
-// No gateway socket or production network operations are used.
-const assert=require("node:assert/strict");
+// Exercise the distributed browser script against its real HTML and a small DOM.
 const fs=require("node:fs"),vm=require("node:vm"),path=require("node:path");
+const {assert,settle,timers,fakeAPI,visibleText,behaviorSuite}=require("./ui_test_support");
 const root=path.resolve(__dirname,"..");
-class Element{
-  constructor(id="",tag="div"){
-    this.id=id;this.tagName=tag;this.value="";this.textContent="";this.hidden=false;
-    this.disabled=false;this.checked=false;this.children=[];this.handlers={};this.dataset={};
-    this.classList={toggle(){}};
-  }
-  replaceChildren(...children){this.children=children;if(this.tagName==="select")this.value=children[0]?.value||"";}
-  append(...children){this.children.push(...children);}
-  add(child){this.children.push(child);}
-  setAttribute(){} removeAttribute(){}
-  addEventListener(event,handler){this.handlers[event]=handler;}
-  async fire(event){assert.ok(this.handlers[event],this.id+" has "+event);await this.handlers[event]({preventDefault(){}});}
-}
 const html=fs.readFileSync(path.join(root,"web/index.html"),"utf8");
-const elements=new Map();
-for(const m of html.matchAll(/<([a-z]+)\b[^>]*\bid="([^"]+)"[^>]*>/g)){
-  const el=new Element(m[2],m[1]);
-  el.value=/\bvalue="([^"]*)"/.exec(m[0])?.[1]||"";
-  elements.set(el.id,el);
-}
-const el=id=>{assert.ok(elements.has(id),"HTML contains "+id);return elements.get(id);};
-const calls=[];
-const state={version:"0.1.0-alpha.5",mode:"client-test",provision_disabled_supported:true,
-  network_api_available:true,subscriptions:[{alias:"demo",count:1}],
-  slots:[{slot:1,engine_staged:false,bridge_staged:false}],
-  targets:[{id:"a".repeat(24),name:"LAN A"},{id:"b".repeat(24),name:"LAN B"}],
-  native_pilot:{state:"not-provisioned",native_profile:"absent",pbr:"absent"},
-  client:{state:"stopped",installed:true}};
-const reply=body=>({ok:true,status:200,headers:{get:()=>"session-csrf"},json:async()=>structuredClone(body)});
-const context={console,Option:function(label,value){return {textContent:label,value};},
-  document:{getElementById:el,querySelectorAll:()=>[],createElement:tag=>new Element("",tag)},
-  fetch:async(url,options)=>{
-    const operation=url.split("/api/")[1],body=options.body?JSON.parse(options.body):null;
-    calls.push({operation,body});
-    if(operation==="state")return reply(state);
-    if(operation==="endpoints")return reply({endpoints:[{id:"test-endpoint",name:"Test WS",protocol:"vless"}]});
-    if(operation==="native/stage"){
-      assert.deepEqual(body,{alias:"demo",endpoint_id:"test-endpoint"});
-      state.slots[0].engine_staged=true;state.slots[0].bridge_staged=true;
-      return reply({slot:1,state:"staged-only"});
-    }
-    if(operation==="native/plan")return reply({profile_name:body.name,profile_status:"disabled",route_status:"disabled",kill_switch:true});
-    if(operation==="native/provision-disabled"){
-      assert.equal(body.confirmed,true);assert.equal(body.target_value,"b".repeat(24));
-      state.native_pilot={state:"ready-disabled",native_profile:"disabled-owned",pbr:"disabled-owned"};
-      return reply({state:"ready-disabled",profile_verified:true,pbr_verified:true});
-    }
-    if(operation==="native/inspect")return reply({pilot:state.native_pilot});
-    if(operation==="native/rollback-disabled"){
-      assert.deepEqual(body,{slot:1,confirmed:true});
-      state.native_pilot={state:"not-provisioned",native_profile:"absent",pbr:"absent"};
-      return reply({state:"rolled-back"});
-    }
-    throw Error("Unexpected API operation: "+operation);
-  }};
-async function run(){
-  vm.runInNewContext(fs.readFileSync(path.join(root,"web/app.js"),"utf8"),context);
-  await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(el("target-network").value,"");
-  assert.equal(el("plan-button").disabled,true);
-  assert.equal(el("native-create").disabled,true);
-  el("native-subscription").value="demo";await el("native-subscription").fire("change");
-  el("native-endpoint").value="test-endpoint";await el("native-endpoint").fire("change");
-  assert.equal(el("native-stage").disabled,false);
-  await el("native-stage-form").fire("submit");
-  assert.equal(el("native-stage").disabled,true);
-  assert.equal(el("native-profile").textContent,"Not created");
-  el("target-network").value="a".repeat(24);await el("target-network").fire("change");
-  await el("plan-form").fire("submit");
-  assert.equal(el("native-create").disabled,true,"preview alone cannot create a profile");
-  el("native-confirm").checked=true;await el("native-confirm").fire("change");
-  assert.equal(el("native-create").disabled,false);
-  el("target-network").value="b".repeat(24);await el("target-network").fire("change");
-  assert.equal(el("native-confirm").checked,false,"a LAN change resets consent");
-  assert.equal(el("native-create").disabled,true,"a LAN change invalidates preview");
-  await el("native-create").fire("click");
-  assert.equal(calls.filter(x=>x.operation==="native/provision-disabled").length,0);
-  await el("plan-form").fire("submit");
-  el("native-confirm").checked=true;await el("native-confirm").fire("change");
-  await el("native-create").fire("click");
-  assert.equal(calls.filter(x=>x.operation==="native/provision-disabled").length,1);
-  assert.equal(el("native-profile").textContent,"Created · disabled");
-  assert.equal(el("native-create").disabled,true,"successful creation cannot be submitted twice");
-  await el("native-inspect").fire("click");
-  assert.match(el("native-notice").textContent,/ready disabled/);
-  el("native-rollback-confirm").checked=true;await el("native-rollback-confirm").fire("change");
-  await el("native-rollback").fire("click");
-  assert.equal(el("native-profile").textContent,"Not created");
-  assert.equal(el("native-rollback-confirm").checked,false);
-  const invalidStates=[
-    ["Core staging removed",{slots:[{slot:1,engine_staged:false,bridge_staged:true}]}],
-    ["bridge staging removed",{slots:[{slot:1,engine_staged:true,bridge_staged:false}]}],
-    ["native capability removed",{provision_disabled_supported:false}],
-    ["UniFi API unavailable",{network_api_available:false}],
-    ["backend version changed",{version:"0.1.0-alpha.4"}],
-    ["backend version missing",{version:undefined}],
-    ["native objects need review",{native_pilot:{state:"manual-review",native_profile:"manual-review",pbr:"manual-review"}}],
-  ];
-  for(const [label,patch] of invalidStates){
-    await el("plan-form").fire("submit");
-    el("native-confirm").checked=true;await el("native-confirm").fire("change");
-    assert.equal(el("native-create").disabled,false,"reviewed choices can create before "+label);
-    const previous=structuredClone(state),before=calls.filter(x=>x.operation.startsWith("native/")).length;
-    Object.assign(state,patch);await el("refresh").fire("click");
-    assert.equal(el("native-confirm").checked,false,label+" clears consent");
-    assert.equal(el("native-create").disabled,true,label+" disables creation");
-    assert.equal(el("plan-result").hidden,true,label+" invalidates the displayed preview");
-    // Invoke handlers directly, including the disabled controls: the request
-    // guards must also protect a queued event from an earlier render.
-    await el("native-create").fire("click");
-    await el("plan-form").fire("submit");
-    if(state.version!=="0.1.0-alpha.5"||state.provision_disabled_supported!==true||state.network_api_available!==true){
-      await el("native-inspect").fire("click");
-    }
-    assert.equal(calls.filter(x=>x.operation.startsWith("native/")).length,before,label+" rejects native requests");
-    Object.assign(state,previous);await el("refresh").fire("click");
-    assert.equal(el("native-confirm").checked,false,label+" recovery cannot revive consent");
-    assert.equal(el("native-create").disabled,true,label+" recovery requires another preview");
+function nodes(root){return [root,...(root.children||[]).filter(item=>typeof item==="object").flatMap(nodes)]}
+function visible(node){for(let current=node;current;current=current.parent)if(current.hidden)return false;return true}
+const text=node=>visibleText(node).replace(/\s+/g," ").trim();
+class Element{
+  constructor(document,tag){this.document=document;this.type=tag;this.tagName=tag;this.id="";this.value="";this._text="";
+    this.hidden=false;this.disabled=false;this.checked=false;this.children=[];this.handlers={};this.dataset={};this.attributes={};this.className="";
+    this.classList={toggle:(name,on)=>{const classes=new Set(this.className.split(/\s+/));if(on)classes.add(name);else classes.delete(name);this.className=[...classes].filter(Boolean).join(" ")}};
   }
-  state.version="0.1.0-alpha.4";await el("refresh").fire("click");
-  assert.equal(el("version-warning").hidden,false);
-  assert.equal(el("plan-button").disabled,true,"mixed API/UI versions disable native changes");
-  assert.ok(calls.every(x=>!x.operation.includes("enable")),"no route activation endpoint is invoked");
-  console.log("PASS: standalone stage, explicit LAN, fresh consent, disabled creation, inspect and rollback");
-  console.log("PASS: standalone native requests fail closed and refreshed prerequisites invalidate approval (7 states)");
+  get textContent(){return this._text+this.children.map(item=>typeof item==="string"?item:item.textContent).join("")}
+  set textContent(value){this._text=String(value);this.children=[]}
+  append(...children){for(const child of children){if(typeof child==="object")child.parent=this;this.children.push(child)}if(this.tagName==="select"&&this.children.length===1)this.value=this.children[0]?.value||""}
+  replaceChildren(...children){for(const child of this.children)if(typeof child==="object")child.parent=null;this.children=[];this._text="";if(this.tagName==="select")this.value="";this.append(...children)}
+  add(child){this.append(child)}
+  setAttribute(name,value){this.attributes[name]=String(value);if(name==="id"||name==="type"||name==="class")this[name==="class"?"className":name]=String(value)}
+  removeAttribute(name){delete this.attributes[name]}
+  addEventListener(event,handler){this.handlers[event]=handler}
+  async fire(event){assert.ok(this.handlers[event],this.id+" has "+event);return this.handlers[event]({target:this,preventDefault(){}})}
+  focus(){this.document.activeElement=this}
 }
-run().catch(error=>{console.error(error);process.exitCode=1;});
+function documentFromHTML(){
+  const document={activeElement:null};document.root=new Element(document,"document");
+  document.getElementById=id=>nodes(document.root).find(node=>node.id===id)||null;
+  document.createElement=tag=>new Element(document,tag);
+  document.querySelectorAll=selector=>nodes(document.root).filter(node=>selector==="[data-tab]"?!!node.dataset.tab:selector===".screen"?node.className.split(/\s+/).includes("screen"):false);
+  const stack=[document.root],voids=new Set(["meta","link","input","br","hr","img"]);
+  for(const token of html.match(/<!--[\s\S]*?-->|<\/?[^>]+>|[^<]+/g)){
+    if(token.startsWith("<!"))continue;
+    if(token.startsWith("</")){const tag=/^<\/([a-z0-9]+)/i.exec(token)?.[1];while(stack.length>1&&stack.pop().tagName!==tag){};continue}
+    if(token.startsWith("<")){
+      const tag=/^<([a-z0-9]+)/i.exec(token)?.[1];if(!tag)continue;const element=document.createElement(tag);
+      for(const match of token.slice(tag.length+1,-1).matchAll(/([\w:-]+)(?:="([^"]*)"|'([^']*)'|=([^\s]+))?/g)){
+        const [_,name,quoted,single,bare]=match,value=quoted??single??bare??"";element.setAttribute(name,value);
+        if(name==="value")element.value=value;else if(["hidden","disabled","checked"].includes(name))element[name]=true;else if(name.startsWith("data-"))element.dataset[name.slice(5)]=value;
+      }
+      stack.at(-1).append(element);if(!voids.has(tag))stack.push(element);
+    }else stack.at(-1).append(token);
+  }
+  return document;
+}
+async function harness(state){
+  const document=documentFromHTML(),api=fakeAPI(state),clock=timers(),events={};let alive=true,dispatchError;
+  async function finish(){await settle();if(dispatchError)throw dispatchError}
+  const $=id=>{const node=document.getElementById(id);assert.ok(node,"HTML element "+id);return node};
+  const context={console,document,fetch:api.fetch,AbortController,URL,location:{origin:"https://gateway.test"},...clock,
+    Option:function(label,value){const option=document.createElement("option");option.textContent=label;option.value=value;return option},
+    window:{addEventListener:(event,handler)=>{events[event]=handler}}};
+  vm.runInNewContext(fs.readFileSync(path.join(root,"web/app.js"),"utf8"),context,{filename:"app.js"});
+  const fields={"Connection name":"connection-name",Subscription:"connection-subscription",Server:"connection-endpoint","Enable connection":"connection-enabled","Subscription name":"subscription-alias","HTTPS subscription URL":"subscription-url"};
+  const driver={api,clock,settle:finish,
+    text:()=>text(nodes(document.root).find(node=>node.tagName==="body")),
+    activeTab:()=>document.querySelectorAll("[data-tab]").find(node=>node.attributes["aria-current"]==="page")?.dataset.tab,
+    card(slot){const node=nodes($("connection-cards")).find(node=>node.dataset.connection===String(slot));assert.ok(node,"connection card "+slot);return text(node)},
+    field(label){const node=$(fields[label]);return {value:node.value,checked:node.checked,disabled:node.disabled,options:node.children.filter(item=>item.tagName==="option").map(item=>String(item.value))}},
+    async change(label,value){const node=$(fields[label]);assert.ok(!node.disabled,"enabled field "+label);node.value=value;node.fire(node.tagName==="select"?"change":"input").catch(error=>{dispatchError=error});await finish()},
+    async check(label,value){const node=$(fields[label]);assert.ok(!node.disabled,"enabled checkbox "+label);node.checked=value;await node.fire("change");await settle()},
+    button(label,slot){const scope=slot==null?document.root:nodes($("connection-cards")).find(node=>node.dataset.connection===String(slot));
+      const node=scope&&nodes(scope).find(node=>node.tagName==="button"&&visible(node)&&text(node)===label);if(!node)return null;
+      return {disabled:node.disabled,invoke:async()=>{if(node.handlers.click)return node.fire("click");if(node.type==="submit"){let form=node.parent;while(form&&form.tagName!=="form")form=form.parent;assert.ok(form);return form.fire("submit")}throw Error("No button action: "+label)}};
+    },
+    async click(label,slot){const button=this.button(label,slot);assert.ok(button,"button "+label);assert.ok(!button.disabled,"enabled button "+label);await button.invoke();await settle()},
+    policyLink(){return $("policy-editor-link").hidden?null:$("policy-editor-link").attributes.href||null},
+    async poll(){clock.tick();await settle()},
+    async unmount(){if(!alive)return;alive=false;events.pagehide();await settle()},
+    async restore(){events.pageshow();alive=true;await settle()},
+  };
+  await settle();return driver;
+}
+let completed=false;
+process.on("beforeExit",()=>{if(!completed){console.error("Standalone behavior suite did not complete");process.exitCode=1}});
+behaviorSuite("Standalone panel",harness).then(()=>{completed=true}).catch(error=>{completed=true;console.error(error);process.exitCode=1});

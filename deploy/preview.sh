@@ -83,6 +83,8 @@ for file in sources:
 for name in ("web/index.html", "web/app.js", "web/native-panel.js",
              "web/styles.css", "deploy/hiddify-unifi-client.service",
              "deploy/hiddify-unifi-panel.service",
+             "deploy/hiddify-unifi-connections.service",
+             "deploy/hiddify-unifi-connection@.service",
              "src/bin/versions.json", "src/bin/hiddify-core"):
     file = root / name
     if not file.is_file() or file.is_symlink():
@@ -127,7 +129,7 @@ if [[ "$MODE" == "--status" ]]; then
     echo "Nginx syntax: unavailable or invalid"
   fi
   echo "Panel URL: https://YOUR-UNIFI-GATEWAY/proxy/network/hiddify-native/ui"
-  echo "Native VPN/PBR activation is not enabled by this product."
+  echo "Saved VPN connections: Hiddify Client → Connections. Assign traffic with UniFi policies."
   exit 0
 fi
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# In-place upgrade of one pre-alpha Hiddify UniFi test client + web UI.
+# In-place upgrade of Hiddify UniFi, including saved native connections.
 # Preserves stored subscriptions, AWG, UniFi routing, profiles and policies.
 # No source compilation or upstream binary downloads on the gateway.
 set -Eeuo pipefail
@@ -20,6 +20,8 @@ SERVICE="hiddify-unifi-client.service"
 PANEL="hiddify-unifi-panel.service"
 MAINTAIN="hiddify-unifi-panel-maintain.service"
 TIMER="hiddify-unifi-panel-maintain.timer"
+MANAGER="hiddify-unifi-connections.service"
+CONNECTION_UNIT="hiddify-unifi-connection@.service"
 
 [[ "$#" == 0 ]] || { echo "Usage: deploy/upgrade-product.sh" >&2; exit 2; }
 if [[ -f "$TUN_UNIT" ]]; then
@@ -32,7 +34,7 @@ fi
 [[ "$(id -u)" == 0 && "$(uname -m)" == "aarch64" ]] || {
   echo "Upgrade requires a root shell on ARM64 UniFi" >&2; exit 1;
 }
-for program in python3 systemctl sha256sum install flock; do
+for program in python3 systemctl sha256sum install flock wg curl; do
   command -v "$program" >/dev/null || { echo "Missing required program: $program" >&2; exit 1; }
 done
 # Serialize package replacement with Hiddify's periodic UI maintenance.
@@ -48,9 +50,16 @@ done
 grep -Fq 'ExecStart=/data/hiddify-native/bin/hiddify-core srun' "$CORE_UNIT" || {
   echo "Unknown Hiddify Core service; refusing to overwrite" >&2; exit 1;
 }
-grep -Fq 'hiddify_unifi.web_panel --serve-readonly' "$PANEL_UNIT" || {
+grep -Eq 'hiddify_unifi\.web_panel --serve(-readonly)?$' "$PANEL_UNIT" || {
   echo "Unknown Hiddify web panel service; refusing to overwrite" >&2; exit 1;
 }
+for component in "$MANAGER" "$CONNECTION_UNIT"; do
+  if [[ -e "$SYSTEMD/$component" || -L "$SYSTEMD/$component" ]]; then
+    [[ ! -L "$SYSTEMD/$component" ]] && cmp -s "$PACKAGE/deploy/$component" "$SYSTEMD/$component" || {
+      echo "Managed connection service ownership changed; upgrade refused" >&2; exit 1;
+    }
+  fi
+done
 [[ -f "$SOURCE/src/bin/hiddify-core" && ! -L "$SOURCE/src/bin/hiddify-core" ]] || {
   echo "Product release has no precompiled ARM64 Core" >&2; exit 1;
 }
@@ -61,7 +70,7 @@ exec 9>"$STATE/.client-control.lock"
 chmod 0600 "$STATE/.client-control.lock"
 flock -w 10 9 || { echo "Hiddify control operation in progress" >&2; exit 1; }
 if systemctl is-active --quiet "$SERVICE"; then
-  echo "Stop the Hiddify local proxy in Connections before upgrading" >&2
+  echo "Stop the diagnostic local proxy before upgrading" >&2
   exit 1
 fi
 if [[ -f "$TUN_UNIT" ]] && systemctl is-active --quiet 'hiddify-unifi-tun@1.service'; then
@@ -95,11 +104,15 @@ bash "$SOURCE/deploy/preview.sh" --check
 
 TEMP="$(mktemp -d /tmp/hiddify-product-upgrade.XXXXXX)"
 CHANGED=0
+QUIESCED=0
 restore() {
   local error="$1"
   if [[ "$error" != 0 && "$CHANGED" == 1 ]]; then
     echo "Hiddify upgrade failed: restoring owned Core and panel files" >&2
-    systemctl stop "$PANEL" 2>/dev/null || true
+    systemctl stop "$PANEL" "$MANAGER" 2>/dev/null || true
+    for slot in 1 2 3 4; do
+      systemctl stop "hiddify-unifi-connection@$slot.service" 2>/dev/null || true
+    done
     install -m 0755 "$TEMP/core" "$BIN"
     install -m 0600 "$TEMP/marker" "$MARKER"
     rm -rf "$PACKAGE/lib/hiddify_unifi" "$PACKAGE/deploy" "$PUBLIC"
@@ -117,10 +130,22 @@ restore() {
                 hiddify-unifi-panel-maintain.service hiddify-unifi-panel-maintain.timer; do
       install -m 0644 "$TEMP/units/$unit" "$SYSTEMD/$unit"
     done
+    for unit in "$MANAGER" "$CONNECTION_UNIT"; do
+      if [[ -f "$TEMP/units/$unit" ]]; then
+        install -m 0644 "$TEMP/units/$unit" "$SYSTEMD/$unit"
+      else
+        systemctl disable "$unit" 2>/dev/null || true
+        rm -f "$SYSTEMD/$unit"
+      fi
+    done
     systemctl daemon-reload || true
     PYTHONPATH="$PACKAGE/lib" python3 -m hiddify_unifi.panel_routes --sync || true
     systemctl start "$PANEL" || true
     systemctl start "$TIMER" || true
+  fi
+  if [[ "$QUIESCED" == 1 ]]; then
+    systemctl start "$PANEL" || true
+    if [[ -f "$SYSTEMD/$MANAGER" ]]; then systemctl start "$MANAGER" || true; fi
   fi
   rm -f "$STATE/bin/hiddify-core.new.$$" "$STATE/bin/.hiddify-unifi-core.json.stage"
   rm -rf "$TEMP"
@@ -140,6 +165,22 @@ for unit in hiddify-unifi-client.service hiddify-unifi-panel.service \
   [[ -f "$SYSTEMD/$unit" ]] || { echo "Expected Hiddify systemd unit missing" >&2; exit 1; }
   cp -a "$SYSTEMD/$unit" "$TEMP/units/$unit"
 done
+for unit in "$MANAGER" "$CONNECTION_UNIT"; do
+  if [[ -f "$SYSTEMD/$unit" ]]; then cp -a "$SYSTEMD/$unit" "$TEMP/units/$unit"; fi
+done
+
+# Pause our controllers while replacing their executable and source. Native
+# VPN IDs and policies remain intact; the manager resumes actual enabled
+# profiles after the upgrade, including profiles toggled directly in UniFi.
+QUIESCED=1
+systemctl stop "$PANEL"
+if [[ -f "$SYSTEMD/$MANAGER" ]]; then systemctl stop "$MANAGER"; fi
+exec 7>"$STATE/.connections.lock"
+chmod 0600 "$STATE/.connections.lock"
+flock -w 30 7 || { echo "Connection operation is still in progress" >&2; exit 1; }
+if [[ -f "$SYSTEMD/$CONNECTION_UNIT" ]]; then
+  for slot in 1 2 3 4; do systemctl stop "hiddify-unifi-connection@$slot.service"; done
+fi
 
 # No need to stop or restart native Network, AWG, or any UniFi VPN/PBR objects.
 CHANGED=1
@@ -154,7 +195,7 @@ binary, target = map(Path, sys.argv[1:])
 info = {"schema": 1, "owner": "hiddify-unifi-test",
         "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "distribution": "iskyneon/hiddify-unifi",
-        "release": "v0.1.0-alpha.5",
+        "release": "v0.1.0-alpha.6-dev.1",
         "source_sha": "e2975bc3daf6a7571623637deebd9beb54fcfaba"}
 target.write_text(json.dumps(info, sort_keys=True) + "\n")
 target.chmod(0o600)
@@ -171,16 +212,23 @@ for unit in hiddify-unifi-client.service hiddify-unifi-panel.service \
   install -m 0644 "$SOURCE/deploy/$unit" "$SYSTEMD/$unit"
 done
 install -m 0644 "$SOURCE/deploy/hiddify-unifi-tun@.service" "$TUN_UNIT"
+for unit in "$MANAGER" "$CONNECTION_UNIT"; do
+  install -m 0644 "$SOURCE/deploy/$unit" "$SYSTEMD/$unit"
+done
+install -d -m 0700 "$STATE/managed"
 PYTHONPATH="$PACKAGE/lib" python3 -m compileall -q "$PACKAGE/lib/hiddify_unifi"
 systemctl daemon-reload
+systemctl enable --now "$MANAGER"
+systemctl is-active --quiet "$MANAGER"
 systemctl start "$PANEL"
 systemctl is-active --quiet "$PANEL"
 PYTHONPATH="$PACKAGE/lib" python3 -m hiddify_unifi.panel_routes --sync
 systemctl start "$TIMER"
 PYTHONPATH="$PACKAGE/lib" python3 -m hiddify_unifi.native_ui_sync --sync
 CHANGED=0
-echo "Hiddify UniFi v0.1.0-alpha.5 product upgraded successfully."
+QUIESCED=0
+echo "Hiddify UniFi v0.1.0-alpha.6-dev.1 product upgraded successfully."
 echo "Core, subscriptions UI and control API updated together."
 echo "Existing UniFi VPN/PBR objects, WAN routes and AmneziaWG tunnels preserved."
-echo "Reconnect through the browser; reload the Hiddify page without cache."
+echo "Saved enabled connections resume automatically. Reload the Hiddify page."
 
