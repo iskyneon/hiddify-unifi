@@ -4,7 +4,7 @@ set -Eeuo pipefail
 SELF="$(cd -- "$(dirname -- "$0")" && pwd)"
 ROOT="$(cd -- "$SELF/.." && pwd)"
 . "$ROOT/deploy/console.sh"
-hid_init "0.3.4"
+hid_init "0.3.5"
 MODE="--install"
 if [[ "$#" -gt 0 ]]; then MODE="$1"; fi
 [[ "$#" -le 1 ]] || { echo "One operation at a time" >&2; exit 2; }
@@ -31,9 +31,8 @@ report_location() {
   if native_visible; then
     hid_note "UniFi Network → Settings → VPN → Hiddify Client"
   else
-    hid_note "Hiddify page: /proxy/network/hiddify-native/ui"
     hid_note "Native VPN tab is not verified; inspect the native UI status reported by --status."
-    hid_note "Use Connections → Add connection to create a native VPN Client."
+    hid_note "After native UI recovery, open UniFi Network → Settings → VPN → Hiddify Client."
   fi
 }
 case "$MODE" in
@@ -66,7 +65,7 @@ case "$MODE" in
     hid_success "Hiddify components removed"
     ;;
   --help)
-    hid_note "Hiddify Client for UniFi · v0.3.4"
+    hid_note "Hiddify Client for UniFi · v0.3.5"
     hid_note "Options: --install --upgrade --status --remove --check"
     ;;
   *)

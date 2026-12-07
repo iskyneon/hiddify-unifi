@@ -1,4 +1,4 @@
-"""Read-only local UniFi companion panel tests. No gateway is modified."""
+"""Authenticated native UniFi panel API tests. No gateway is modified."""
 import base64
 import copy
 import http.client
@@ -114,6 +114,7 @@ class PanelAuthTests(unittest.TestCase):
             response = client.getresponse()
             raw = response.read()
             self.last_csrf = response.getheader("X-CSRF-Token") or ""
+            self.last_location = response.getheader("Location")
             return response.status, json.loads(raw)
         finally:
             client.close()
@@ -337,19 +338,16 @@ class PanelAuthTests(unittest.TestCase):
             self.request("POST", "/connections/enable", self.admin, {"enabled": True})
         self.assertEqual(self.provider.calls, [])
 
-    def test_static_ui_never_uses_innerhtml_to_render_untrusted_names(self):
-        base = Path(__file__).resolve().parents[1] / "web"
-        html = (base / "index.html").read_text()
-        script = (base / "app.js").read_text()
-        css = (base / "styles.css").read_text()
-        self.assertIn("Hiddify Client", html)
-        self.assertIn("Connections", html)
-        self.assertIn("textContent", script)
-        self.assertNotIn(".innerHTML", script)
-        self.assertNotIn("eval(", script)
-        self.assertNotIn("document.cookie", script)
-        self.assertIn("data-tab", html)
-        self.assertIn("@media", css)
+    def test_removed_static_ui_is_not_served_or_redirected_by_the_api(self):
+        for path in ("/ui", "/ui/", "/ui/app.js", "/ui/styles.css", "/index.html"):
+            with self.subTest(path=path):
+                status, result = self.request("GET", path, self.admin)
+                self.assertEqual(status, 404)
+                self.assertEqual(result, {"error": "Not found"})
+                self.assertIsNone(self.last_location)
+        self.assertEqual(self.provider.calls, [])
+        self.assertEqual(self.request("GET", "/state", self.admin)[0], 200)
+        self.assertEqual(self.provider.calls[0][0], "state")
 
     def test_native_validation_errors_keep_their_safe_operator_message(self):
         headers = {**self.admin, **self.csrf,

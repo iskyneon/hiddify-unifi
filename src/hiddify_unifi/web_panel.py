@@ -1,7 +1,8 @@
-"""Authenticated local Hiddify connection and subscription control panel.
+"""Authenticated local API for the native Hiddify UniFi panel.
 
 Managed connections use ordinary UniFi VPN profiles; policy assignment stays
-in UniFi. The panel never discloses subscription URLs. Access is gated by UniFi nginx
+in UniFi. This service serves JSON only and never discloses subscription URLs.
+Access is gated by UniFi nginx
 auth.conf, which injects the authenticated X-UserId/X-UserRole headers into
 an nginx-group-only UNIX socket. Direct untrusted HTTP access is forbidden.
 """
@@ -563,7 +564,7 @@ def serve(socket_path: Path = SOCKET_PATH, root: Path = ROOT):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Hiddify UniFi connection control panel")
+    parser = argparse.ArgumentParser(description="Hiddify UniFi native panel control API")
     parser.add_argument("--serve", "--serve-readonly", dest="serve", action="store_true",
                         help="Listen on the authenticated systemd-created UNIX socket")
     args = parser.parse_args()

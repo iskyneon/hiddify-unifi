@@ -25,7 +25,7 @@ SETTINGS = BASE + "/react/js/settings.fixture.js"
 LAYOUT = BASE + "/react/js/settings-vpn-layout.fixture.js"
 CACHE_URL = "/proxy/network/hiddify-native/cache-loader.js"
 OWNER = "hiddify-unifi-synthetic-installer-fixture"
-VERSION = "0.3.4"
+VERSION = "0.3.5"
 
 
 def require(condition: bool, message: str) -> None:
@@ -162,6 +162,10 @@ def installed(root: Path, snapshot: Path, version: str, *, ui_version: str | Non
     nginx = (root / NGINX).read_text()
     require("# HIDDIFY-UI-BEGIN" in nginx and CACHE_URL in nginx, "Native UI nginx route is missing")
     require("# HIDDIFY-NATIVE-BEGIN" in nginx, "The Hiddify control API route is missing")
+    if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) and tuple(int(part) for part in version.split(".")) >= (0, 3, 5):
+        for name in ("index.html", "app.js", "styles.css"):
+            require(not (root / "usr/share/hiddify-unifi-panel" / name).exists(),
+                    "Removed standalone page asset remains installed: " + name)
     manifest = json.loads((hid / "native-ui/manifest.json").read_text())
     require({item["target"].lstrip("/") for item in manifest} == {SETTINGS, LAYOUT, PORTAL}, "Unexpected native interface patch targets")
     for item in manifest:

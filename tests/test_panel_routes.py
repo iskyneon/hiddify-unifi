@@ -17,6 +17,13 @@ AWG = (
 )
 TEMPLATE = (Path(__file__).resolve().parents[1] /
             "deploy" / "hiddify-unifi-nginx.conf").read_text()
+LEGACY_TEMPLATE = "# HIDDIFY-NATIVE-BEGIN\n" + "\n".join(
+    "location = /proxy/network/hiddify-native/ui" + suffix + " {\n"
+    "    include /usr/share/unifi-core/http/auth.conf;\n"
+    "    alias /usr/share/hiddify-unifi-panel/" + name + ";\n}"
+    for name, suffix in (("index.html", ""), ("app.js", "/app.js"),
+                         ("styles.css", "/styles.css"))
+) + "\n# HIDDIFY-NATIVE-END\n"
 
 
 class RouteComposerTests(unittest.TestCase):
@@ -102,6 +109,80 @@ class RouteComposerTests(unittest.TestCase):
         self.assertIn("include /usr/share/unifi-core/http/auth.conf;", TEMPLATE)
         self.assertNotIn("cors.conf", TEMPLATE)
         self.assertIn("unix:/run/hiddify-unifi-panel/admin.sock:", TEMPLATE)
+
+    def test_native_api_remains_authenticated_and_removed_page_returns_404(self):
+        self.assertIn("location /proxy/network/hiddify-native/api/", TEMPLATE)
+        self.assertIn("include /usr/share/unifi-core/http/auth.conf;", TEMPLATE)
+        self.assertIn("include /usr/share/unifi-core/http/proxy.conf;", TEMPLATE)
+        self.assertRegex(TEMPLATE, r"location = /proxy/network/hiddify-native/ui\s*\{\s*return 404;")
+        self.assertRegex(TEMPLATE, r"location \^~ /proxy/network/hiddify-native/ui/\s*\{\s*return 404;")
+        self.assertNotIn("alias /usr/share/hiddify-unifi-panel/", TEMPLATE)
+        self.assertNotIn("return 30", TEMPLATE)
+
+    def test_upgrading_old_page_replaces_only_the_owned_nginx_block(self):
+        legacy = AWG + "\n" + LEGACY_TEMPLATE
+        updated = panel_routes.compose(legacy, TEMPLATE)
+        self.assertIn(AWG, updated)
+        self.assertNotIn("alias /usr/share/hiddify-unifi-panel/", updated)
+        self.assertIn("proxy_pass http://unix:/run/hiddify-unifi-panel/admin.sock:/;", updated)
+        self.assertEqual(panel_routes.compose(updated, TEMPLATE, remove=True), AWG)
+
+
+class LegacyUICleanupTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.public = self.root / "public"
+        self.public.mkdir()
+        self.template = self.root / "nginx.conf"
+        self.template.write_text(LEGACY_TEMPLATE)
+        self.backup = self.root / "backup"
+        self.backup.mkdir()
+        for name in panel_routes.LEGACY_ASSETS:
+            (self.public / name).write_text("old " + name)
+            (self.backup / name).write_text("old " + name)
+
+    def test_removes_only_owned_assets_and_preserves_unrelated_files(self):
+        foreign = self.public / "administrator.txt"
+        foreign.write_text("keep exactly")
+        panel_routes.remove_legacy_ui(self.public, self.template, self.backup)
+        self.assertEqual(list(self.public.iterdir()), [foreign])
+        self.assertEqual(foreign.read_text(), "keep exactly")
+        self.assertEqual(len(list(self.backup.iterdir())), 3)
+        panel_routes.remove_legacy_ui(self.public, self.template, self.backup)
+
+    def test_empty_owned_directory_is_removed_and_missing_is_a_noop(self):
+        panel_routes.remove_legacy_ui(self.public, self.template, self.backup)
+        self.assertFalse(self.public.exists())
+        panel_routes.remove_legacy_ui(self.public, self.template, self.backup)
+
+    def test_changed_asset_aborts_before_any_removal(self):
+        (self.public / "styles.css").write_text("changed during upgrade")
+        with self.assertRaises(panel_routes.RouteError):
+            panel_routes.remove_legacy_ui(self.public, self.template, self.backup)
+        self.assertTrue(all((self.public / name).exists() for name in panel_routes.LEGACY_ASSETS))
+
+    def test_unowned_routes_and_symlinked_assets_are_not_removed(self):
+        self.template.write_text(TEMPLATE)
+        with self.assertRaises(panel_routes.RouteError):
+            panel_routes.remove_legacy_ui(self.public, self.template)
+        self.template.write_text(LEGACY_TEMPLATE)
+        target = self.root / "foreign.html"
+        target.write_text("preserve")
+        (self.public / "index.html").unlink()
+        (self.public / "index.html").symlink_to(target)
+        with self.assertRaises(panel_routes.RouteError):
+            panel_routes.remove_legacy_ui(self.public, self.template)
+        self.assertEqual(target.read_text(), "preserve")
+        self.assertTrue((self.public / "app.js").is_file())
+
+    def test_symlinked_public_directory_is_refused(self):
+        alias = self.root / "public-link"
+        alias.symlink_to(self.public, target_is_directory=True)
+        with self.assertRaises(panel_routes.RouteError):
+            panel_routes.remove_legacy_ui(alias, self.template)
+        self.assertTrue((self.public / "index.html").is_file())
 
 
 if __name__ == "__main__":

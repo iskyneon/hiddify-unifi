@@ -1,4 +1,4 @@
-name: Verify Published Hiddify UniFi One-Command Installer (ARM64)
+name: Verify Published Hiddify UniFi Latest Bootstrap (ARM64)
 
 on:
   release:
@@ -16,9 +16,23 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.event.release.tag_name || github.ref }}
+      - name: Select the expected published product tag
+        env:
+          EVENT_RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          python3 - <<'PY'
+          import os, re, tomllib
+          from pathlib import Path
+          version = tomllib.loads(Path('pyproject.toml').read_text())['project']['version']
+          tag = os.environ.get('EVENT_RELEASE_TAG') or 'v' + version
+          assert re.fullmatch(r'v[0-9][0-9A-Za-z._-]*', tag)
+          assert tag == 'v' + version, 'Release tag differs from the checked-out product version'
+          with open(os.environ['GITHUB_ENV'], 'a') as output:
+              output.write(f'PRODUCT_TAG={tag}\n')
+          PY
       - name: Install disposable runner dependencies
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends wireguard-tools
-      - name: Verify the version-pinned public installer and upgrade lifecycle
+      - name: Verify the anonymous latest bootstrap and upgrade lifecycle
         run: bash scripts/test_public_managed_installer.sh
