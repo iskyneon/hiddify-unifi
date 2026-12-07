@@ -84,3 +84,69 @@ jobs:
           print("Hiddify Core accepted isolated VLESS outbound; TUN runtime not yet verified")
           PY
 
+
+
+  live-tun:
+    name: Start and stop Hiddify TUN in isolated ARM64 namespace
+    needs: bundle
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: hiddify-core-v6.0.0-linux-arm64-verified
+          path: artifacts
+      - name: Confirm TUN setup does not modify host routes
+        run: |
+          set -Eeuo pipefail
+          mkdir core
+          tar -xzf artifacts/hiddify-unifi-core-v6.0.0-linux-arm64.tar.gz -C core
+          cd core
+          cat > "$RUNNER_TEMP/test-vless.txt" <<'SUB'
+          vless://11111111-1111-4111-8111-111111111111@198.51.100.10:443?encryption=none&security=tls&type=ws&host=example.org&path=%2Fws&sni=example.org#Test-WS
+          SUB
+          PYTHONPATH="$GITHUB_WORKSPACE/src" python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from hiddify_unifi.engine import render_core_config, config_bytes
+          from hiddify_unifi.subscriptions import endpoints_from_config, parse_config_with_core
+          temp = Path(os.environ["RUNNER_TEMP"])
+          parsed = parse_config_with_core((temp / "test-vless.txt").read_bytes(),
+                                          "./bin/hiddify-core")
+          endpoint = next(x for x in endpoints_from_config(parsed) if x["protocol"] == "vless")
+          payload = config_bytes(render_core_config(parsed, endpoint["id"], 1))
+          target = temp / "hiddify-tun.json"
+          target.write_bytes(payload)
+          target.chmod(0o600)
+          PY
+          sudo ip netns add hidcore-smoke
+          trap 'sudo ip netns pids hidcore-smoke 2>/dev/null | xargs -r sudo kill 2>/dev/null || true; sudo ip netns del hidcore-smoke 2>/dev/null || true' EXIT
+          sudo ip -n hidcore-smoke link set lo up
+          sudo ip -n hidcore-smoke -4 route replace blackhole default
+          sudo ip -n hidcore-smoke -6 route replace unreachable default
+          sudo ip netns exec hidcore-smoke "$PWD/bin/hiddify-core" srun \
+            -c "$RUNNER_TEMP/hiddify-tun.json" > "$RUNNER_TEMP/core.log" 2>&1 &
+          CORE_PID=$!
+          READY=0
+          for i in $(seq 1 35); do
+            if sudo ip -n hidcore-smoke link show dev hidt1 >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            if ! kill -0 "$CORE_PID" 2>/dev/null; then
+              break
+            fi
+            sleep 0.25
+          done
+          if [[ "$READY" != "1" ]]; then
+            echo "TUN never became ready; redacted synthetic test log follows"
+            tail -n 40 "$RUNNER_TEMP/core.log"
+            exit 1
+          fi
+          sudo ip -n hidcore-smoke link show dev hidt1
+          sudo ip -n hidcore-smoke -4 route show default | grep '^blackhole default'
+          sudo ip -n hidcore-smoke -6 route show default | grep '^unreachable default'
+          sudo kill "$CORE_PID" 2>/dev/null || true
+          wait "$CORE_PID" || true
+          echo "Isolated ARM64 TUN startup verified; no host route changes"
