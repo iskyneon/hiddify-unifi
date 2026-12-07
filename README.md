@@ -46,17 +46,10 @@ Manage subscription servers through native UniFi VPN profiles, assign routing po
 
 ## Compatibility
 
-### Gateways
-
-| Gateway | Architecture | Hiddify compatibility |
+| Gateway | UniFi OS | Network |
 | --- | --- | --- |
-| [UDM Pro](https://techspecs.ui.com/unifi/cloud-gateways/udm-pro) | ARM64 | Connection confirmed |
-| [UDM](https://techspecs.ui.com/unifi/cloud-gateways/udm) | ARM64 | Not yet confirmed |
-| [UDM SE](https://techspecs.ui.com/unifi/cloud-gateways/udm-se) | ARM64 | Not yet confirmed |
-| [UDM Pro Max](https://techspecs.ui.com/unifi/cloud-gateways/udm-pro-max) | ARM64 | Not yet confirmed |
-| [UCG Ultra](https://techspecs.ui.com/unifi/cloud-gateways/ucg-ultra) | ARM64 | Not yet confirmed |
-| [UCG Max](https://techspecs.ui.com/unifi/cloud-gateways/ucg-max) | ARM64 | Not yet confirmed |
-| [UDR7](https://techspecs.ui.com/unifi/cloud-gateways/udr7) | ARM64 | Not yet confirmed |
+| UDM Pro | 6.0.19 | 11.1.61 |
+
 
 **Requirements:** ARM64 UniFi gateway, root shell access, locally installed UniFi Network, Python 3.10 or later, native WireGuard support and an available VPN client slot. Compatibility also depends on the installed UniFi OS and Network interface assets; architecture alone does not establish support.
 
