@@ -23,6 +23,8 @@ done
 
 cd "$GITHUB_WORKSPACE"
 PRODUCT_VERSION="${PRODUCT_TAG#v}"
+BASELINE_TAG="v0.3.1b"
+BASELINE_VERSION="${BASELINE_TAG#v}"
 BOOTSTRAP_URL="https://raw.githubusercontent.com/iskyneon/hiddify-unifi/$PRODUCT_TAG/install.sh"
 PROOF_DIR="$(mktemp -d "$RUNNER_TEMP/public-managed-installer.XXXXXX")"
 MOCK_PATH="$PROOF_DIR/fake-bin:$PATH"
@@ -90,9 +92,10 @@ SH
 chmod 755 "$PROOF_DIR/fake-bin/"*
 
 verify_installed() {
+  local expected_tag="${2:-$PRODUCT_TAG}"
   sudo python3 scripts/create_unifi_ui_fixture.py installed --root / \
-    --snapshot "$SNAPSHOT" --version "$PRODUCT_VERSION"
-  sudo python3 - "$PRODUCT_TAG" "${1:-empty}" <<'PY'
+    --snapshot "$SNAPSHOT" --version "${expected_tag#v}"
+  sudo python3 - "$expected_tag" "${1:-empty}" <<'PY'
 import hashlib
 import json
 from pathlib import Path
@@ -128,6 +131,17 @@ curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 "$BOOTSTRAP_URL" \
   -o /tmp/hiddify-install.sh && sudo env PATH="$MOCK_PATH" bash /tmp/hiddify-install.sh
 verify_installed
 echo "PASS: anonymous public tag bootstrap selected a fresh installation without Amnezia"
+
+# Also exercise the actual previously released Beta package before upgrading,
+# not only a newer package with a simulated old interface/configuration.
+sudo env PATH="$MOCK_PATH" bash /tmp/hiddify-install.sh --remove
+sudo python3 scripts/create_unifi_ui_fixture.py restored --root / --snapshot "$SNAPSHOT"
+curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 \
+  "https://raw.githubusercontent.com/iskyneon/hiddify-unifi/$BASELINE_TAG/install.sh" \
+  -o "$PROOF_DIR/baseline-install.sh"
+sudo env PATH="$MOCK_PATH" bash "$PROOF_DIR/baseline-install.sh"
+verify_installed empty "$BASELINE_TAG"
+echo "PASS: actual public $BASELINE_TAG baseline installed before the upgrade"
 
 # Build a disabled dev.1 connection directly from the installed public package.
 # No native API is called and fake systemctl never launches a connection. The
@@ -324,7 +338,7 @@ sudo env PATH="$MOCK_PATH" PYTHONPATH=/opt/hiddify-unifi/lib \
   python3 "$PROOF_DIR/managed-fixture.py" create /data/hiddify-native "$PROOF_DIR/managed-expected.json"
 
 sudo env PATH="$MOCK_PATH" python3 scripts/create_unifi_ui_fixture.py legacy-ui --root / \
-  --snapshot "$SNAPSHOT" --version "$PRODUCT_VERSION"
+  --snapshot "$SNAPSHOT" --version "$BASELINE_VERSION"
 touch "$PROOF_DIR/fake-bin/legacy-client-active"
 curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 "$BOOTSTRAP_URL" \
   -o /tmp/hiddify-install.sh && sudo env PATH="$MOCK_PATH" bash /tmp/hiddify-install.sh
