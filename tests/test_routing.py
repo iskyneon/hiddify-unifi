@@ -29,7 +29,7 @@ class Runner:
             return ("blackhole default\n" if fam == 4 else
                     "unreachable default\n") if self.blocked else "default via 10.0.0.1\n"
         if "route" in tail and "show" in tail and "table" in tail:
-            return "\n".join(self.table[fam])
+            return "\n".join(x.replace("default", "default table 2401", 1) for x in self.table[fam])
         if "rule" in tail and "show" in tail:
             native = ["0:\tfrom all lookup local", "32766:\tfrom all lookup main"]
             if self.conflict and fam == 4:

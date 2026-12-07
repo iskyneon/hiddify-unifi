@@ -65,14 +65,22 @@ class RouteGuard:
 
     def _lines(self, slot: int, family: int, part: str) -> list[str]:
         spec = slot_spec(slot)
+        # Query ALL tables and filter our numeric table. On Linux, requesting
+        # an unused table directly can fail with "FIB table does not exist".
+        # Table-all inspection does not treat an unused reserved table as an
+        # operational failure.
         command = (["ip", "netns", "exec", NAMESPACE, "ip",
                     f"-{family}", "rule", "show"] if part == "rule" else
                    ["ip", "netns", "exec", NAMESPACE, "ip",
-                    f"-{family}", "route", "show", "table", str(spec["route_table"])])
+                    f"-{family}", "route", "show", "table", "all"])
         try:
-            return [x.strip() for x in self.run(*command).splitlines() if x.strip()]
+            lines = [x.strip() for x in self.run(*command).splitlines() if x.strip()]
         except NamespaceError as exc:
             raise RouteGuardError("Could not inspect namespace routing") from exc
+        if part == "route":
+            marker = "table " + str(spec["route_table"])
+            lines = [line for line in lines if marker in line.split("metric")[0]]
+        return lines
 
     def status(self, slot: int) -> dict:
         spec = slot_spec(slot)
