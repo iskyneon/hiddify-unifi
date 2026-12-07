@@ -4,4 +4,4 @@ Source tag: v6.0.0
 Source SHA: e2975bc3daf6a7571623637deebd9beb54fcfaba
 Target: linux/arm64
 Build type: native pure-Go (NAIVE=0)
-Product release: v0.1.0-alpha.3
+Product release: v0.1.0-alpha.4
