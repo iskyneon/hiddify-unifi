@@ -422,11 +422,11 @@ async function behaviorSuite(name,makeUI){
   },fixture({connections:[connection()]}));
   await test("Diagnostics runs real jobs, sorts live results and cancels explicitly",async ui=>{
     await ui.click("Diagnostics");assert.equal(ui.button("Test servers").disabled,true);await ui.change("Test subscription","demo");await ui.click("Test servers");
-    assert.deepEqual(ui.api.calls.find(call=>call.path==="diagnostics/start").body,{alias:"demo",candidate_ids:[]});assert.equal(ui.button("Test servers").disabled,true);assert.match(ui.text(),/Waiting to test servers/);
+    assert.deepEqual(ui.api.calls.find(call=>call.path==="diagnostics/start").body,{alias:"demo",candidate_ids:[]});assert.equal(ui.button("Test servers").disabled,true);assert.match(ui.text(),/Waiting to test servers/);assert.doesNotMatch(ui.text(),/Starting server checks/);
     for(const result of ui.api.diagnosticJob.results)Object.assign(result,{state:"healthy",healthy:true,success_count:3,sample_count:3,latency_ms:result.id==="ws"?90:20});ui.api.diagnosticJob.state="completed";await ui.poll();
     assert.deepEqual(ui.resultRows().map(row=>row.id),["xhttp","ws"]);assert.match(ui.resultRows()[0].text,/20 ms/);assert.equal(mutations(ui).length,0);
-    await ui.click("Test servers");await ui.click("Cancel test");assert.equal(ui.api.calls.filter(call=>call.path==="diagnostics/cancel").length,1);assert.match(ui.text(),/Cancelling server checks/);assert.equal(ui.button("Cancel test").disabled,true);
-    ui.api.diagnosticJob.state="cancelled";for(const result of ui.api.diagnosticJob.results)result.state="cancelled";await ui.poll();assert.match(ui.text(),/Server checks cancelled/);
+    await ui.click("Test servers");await ui.click("Cancel test");assert.equal(ui.api.calls.filter(call=>call.path==="diagnostics/cancel").length,1);assert.equal((ui.text().match(/Cancelling server checks/g)||[]).length,1,"only the current job status should report cancellation");assert.equal(ui.button("Cancel test").disabled,true);
+    ui.api.diagnosticJob.state="cancelled";for(const result of ui.api.diagnosticJob.results)result.state="cancelled";await ui.poll();assert.match(ui.text(),/Server checks cancelled/);assert.doesNotMatch(ui.text(),/Starting server checks|Cancelling server checks/);
   });
   await test("Diagnostics resumes a durable job without starting another scan",async ui=>{
     ui.api.diagnosticJob={job_id:"saved-job",alias:"demo",candidate_ids:["ws"],state:"running",results:[{id:"ws",endpoint_id:"ws",name:"West WS",protocol:"vless",state:"checking",healthy:false,sample_count:1,success_count:0,requested_samples:3}],error_code:""};

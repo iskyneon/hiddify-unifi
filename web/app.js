@@ -411,12 +411,12 @@ const HiddifyPolicies=(()=>{
     const count=extra.diagnosticAll?extra.diagnosticEndpoints.filter(compatibleEndpoint).length:extra.diagnosticCandidates.length;
     if(!extra.diagnosticAlias||JOB_ACTIVE.includes(extra.diagnosticJob?.state)||count<1||count>100)return;cancelExtra("diagnostic-status");
     const payload={alias:extra.diagnosticAlias,candidate_ids:extra.diagnosticAll?[]:extra.diagnosticCandidates};
-    await operation("Starting server checks…",async()=>{const job=await post("diagnostics/start",payload);changeExtra({diagnosticJob:job,diagnosticSeenId:job.job_id,diagnosticRestored:true,diagnosticError:""})});
+    await operation("Starting server checks…",async()=>{const job=await post("diagnostics/start",payload);changeExtra({diagnosticJob:job,diagnosticSeenId:job.job_id,diagnosticRestored:true,diagnosticError:""});feedback("notice","")});
   }
   async function cancelDiagnostic(){
     const job=extra.diagnosticJob;if(!job||!JOB_ACTIVE.includes(job.state))return;
     cancelExtra("diagnostic-status");
-    await operation("Cancelling server checks…",async()=>{const result=await post("diagnostics/cancel",{job_id:job.job_id});changeExtra({diagnosticJob:result,diagnosticError:""})});
+    await operation("Cancelling server checks…",async()=>{const result=await post("diagnostics/cancel",{job_id:job.job_id});changeExtra({diagnosticJob:result,diagnosticError:""});feedback("notice","")});
   }
   function pollExtras(){
     if(currentTab==="connections")loadHistory();else if(currentTab==="events")loadEvents();else if(currentTab==="diagnostics")loadDiagnosticStatus();else if(currentTab==="settings"&&!extra.settingsDraft)loadSettings();
