@@ -77,8 +77,10 @@ cleanup() {
   for owned_ns in "${PROOF_PREFIX}bad" "${PROOF_PREFIX}native" "${PROOF_PREFIX}lan"; do
     if [[ -e "/run/netns/$owned_ns" ]]; then ip netns del "$owned_ns" || failed=1; fi
   done
-  if [[ "$NS_CREATED" == 1 ]]; then ip netns del "$POLICY_NS" || failed=1; fi
+  # Remove the veth while the named namespace still holds its peer. Deleting
+  # the namespace first lets kernel cleanup race the link show/delete pair.
   if [[ "$LINK_CREATED" == 1 ]] && ip link show "$HOST_LINK" >/dev/null 2>&1; then ip link del "$HOST_LINK" || failed=1; fi
+  if [[ "$NS_CREATED" == 1 ]]; then ip netns del "$POLICY_NS" || failed=1; fi
   if [[ "$RESOLV_CREATED" == 1 ]]; then
     rm -f "/etc/netns/$POLICY_NS/resolv.conf" || failed=1
     rmdir "/etc/netns/$POLICY_NS" || failed=1
