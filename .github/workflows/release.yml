@@ -102,6 +102,7 @@ jobs:
           python3 -m compileall -q src tests
           PYTHONPATH=src python3 -m unittest discover -s tests -q
           node --check web/app.js
+          node --check web/native-panel.js
           # The product bundles an actual precompiled Core, backend and browser.
           test -x src/bin/hiddify-core
           bash -n install.sh
@@ -117,6 +118,7 @@ jobs:
           test -x "$RUNNER_TEMP/hiddify-package/package/src/bin/hiddify-core"
           test -f "$RUNNER_TEMP/hiddify-package/package/web/index.html"
           test -f "$RUNNER_TEMP/hiddify-package/package/web/app.js"
+          test -f "$RUNNER_TEMP/hiddify-package/package/web/native-panel.js"
           test -f "$RUNNER_TEMP/hiddify-package/package/deploy/product.sh"
           test -f "$RUNNER_TEMP/hiddify-package/package/install.sh"
           test -f "$RUNNER_TEMP/hiddify-package/package/.github/workflows/build-core-arm64.yml"

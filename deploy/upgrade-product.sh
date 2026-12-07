@@ -89,6 +89,8 @@ restore() {
     cp -a "$TEMP/lib" "$PACKAGE/lib/hiddify_unifi"
     cp -a "$TEMP/deploy" "$PACKAGE/deploy"
     cp -a "$TEMP/public" "$PUBLIC"
+    rm -rf "$STATE/ui"
+    if [[ -d "$TEMP/native-ui" ]]; then cp -a "$TEMP/native-ui" "$STATE/ui"; fi
     for unit in hiddify-unifi-client.service hiddify-unifi-panel.service \
                 hiddify-unifi-panel-maintain.service hiddify-unifi-panel-maintain.timer; do
       install -m 0644 "$TEMP/units/$unit" "$SYSTEMD/$unit"
@@ -108,6 +110,7 @@ cp -a "$MARKER" "$TEMP/marker"
 cp -a "$PACKAGE/lib/hiddify_unifi" "$TEMP/lib"
 cp -a "$PACKAGE/deploy" "$TEMP/deploy"
 cp -a "$PUBLIC" "$TEMP/public"
+if [[ -d "$STATE/ui" ]]; then cp -a "$STATE/ui" "$TEMP/native-ui"; fi
 for unit in hiddify-unifi-client.service hiddify-unifi-panel.service \
             hiddify-unifi-panel-maintain.service hiddify-unifi-panel-maintain.timer; do
   [[ -f "$SYSTEMD/$unit" ]] || { echo "Expected Hiddify systemd unit missing" >&2; exit 1; }
@@ -131,7 +134,8 @@ info = {"schema": 1, "owner": "hiddify-unifi-test",
 target.write_text(json.dumps(info, sort_keys=True) + "\n")
 target.chmod(0o600)
 PY
-mv -f "$STATE/bin/.hiddify-unifi-core.json.new.$$" "$MARKER"
+mv -f "$STATE/bin/.hiddify-unifi-core.json.new.$" "$MARKER"
+PYTHONPATH="$SOURCE/src" python3 -m hiddify_unifi.native_ui --stage "$SOURCE/web/native-panel.js"
 
 rm -rf "$PACKAGE/lib/hiddify_unifi" "$PACKAGE/deploy" "$PUBLIC"
 cp -a "$SOURCE/src/hiddify_unifi" "$PACKAGE/lib/hiddify_unifi"

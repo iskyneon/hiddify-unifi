@@ -68,6 +68,7 @@ PY
   # The preview must be successfully removed first so its own nginx block is
   # restored before deleting the client and static files.
   bash "$SOURCE/deploy/preview.sh" --remove-readonly
+  PYTHONPATH="$SOURCE/src" python3 -m hiddify_unifi.native_ui --unstage "$STATE"
   rm -f "$UNIT" "$BIN" "$MARKER"
   # No cronet library is bundled in this first pure-Go build.
   systemctl daemon-reload
@@ -128,6 +129,7 @@ rollback() {
     fi
     if [[ "$CORE_INSTALLED" == 1 ]]; then
       systemctl disable --now "$SERVICE" 2>/dev/null || true
+      PYTHONPATH="$SOURCE/src" python3 -m hiddify_unifi.native_ui --unstage "$STATE" || true
       rm -f "$UNIT" "$BIN" "$MARKER"
       systemctl daemon-reload || true
     fi
@@ -139,6 +141,7 @@ install -d -m 0700 "$STATE" "$STATE/bin" "$STATE/runtime"
 CORE_INSTALLED=1
 install -m 0755 "$BUNDLED_BIN" "$BIN"
 "$BIN" version >/dev/null || { echo "Hiddify Core cannot run on this gateway" >&2; exit 1; }
+PYTHONPATH="$SOURCE/src" python3 -m hiddify_unifi.native_ui --stage "$SOURCE/web/native-panel.js"
 python3 - "$BIN" "$MARKER" <<'PY'
 from pathlib import Path
 import hashlib,json,sys
