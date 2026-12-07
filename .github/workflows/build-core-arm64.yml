@@ -1,0 +1,163 @@
+name: Build Hiddify Core ARM64 from pinned source and publish
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-core-arm64.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hiddify-unifi-arm64-source-build-v6
+  cancel-in-progress: false
+
+env:
+  CORE_TAG: v6.0.0
+  CORE_COMMIT: e2975bc3daf6a7571623637deebd9beb54fcfaba
+  RELEASE_TAG: core-v6.0.0-arm64-b1
+  BUNDLE: hiddify-unifi-core-v6.0.0-linux-arm64.tar.gz
+
+jobs:
+  build:
+    name: Compile from upstream source, test on native ARM64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 85
+    steps:
+      - name: Checkout pinned Hiddify Core v6.0.0 source
+        uses: actions/checkout@v5
+        with:
+          repository: hiddify/hiddify-core
+          ref: e2975bc3daf6a7571623637deebd9beb54fcfaba
+          path: upstream
+          submodules: recursive
+          fetch-depth: 1
+      - name: Verify source commit and architecture
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$(git -C upstream rev-parse HEAD)" = "$CORE_COMMIT"
+          test "$(uname -m)" = "aarch64"
+          test -f upstream/go.sum
+          test -f upstream/Makefile
+          test -d upstream/cmd/main
+          echo "Pinned source and native ARM64 runner verified"
+      - name: Install Go toolchain declared in pinned source
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: upstream/go.mod
+          cache: true
+          cache-dependency-path: upstream/go.sum
+      - name: Compile native ARM64 Hiddify Core (no compilation on UniFi)
+        shell: bash
+        working-directory: upstream
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: arm64
+          GOTOOLCHAIN: auto
+        run: |
+          set -Eeuo pipefail
+          go version
+          mkdir -p "$RUNNER_TEMP/package/bin"
+          TAGS="$(make -s --no-print-directory NAIVE=0 print-CLI_TAGS)"
+          test -n "$TAGS"
+          echo "Building pinned upstream VLESS / WS / XHTTP capable CLI"
+          go build -trimpath -tags "$TAGS,with_purego" \
+            -ldflags="-s -w -buildid= -checklinkname=0 -X github.com/hiddify/hiddify-core/v2/hcommon/constants.Version=v6.0.0" \
+            -o "$RUNNER_TEMP/package/bin/hiddify-core" ./cmd/main/
+          test -x "$RUNNER_TEMP/package/bin/hiddify-core"
+      - name: Verify native ARM64 binary and exercise WebSocket/XHTTP parser
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          FILE="$RUNNER_TEMP/package/bin/hiddify-core"
+          file "$FILE" | grep -q 'ARM aarch64'
+          "$FILE" version
+          cat > "$RUNNER_TEMP/test-vless.txt" <<'SUB'
+          vless://11111111-1111-4111-8111-111111111111@198.51.100.10:443?encryption=none&security=tls&type=ws&host=example.org&path=%2Fws&sni=example.org#Test-WS
+          vless://22222222-2222-4222-8222-222222222222@198.51.100.11:443?encryption=none&security=tls&type=xhttp&path=%2Fxhttp&sni=example.org&mode=auto#Test-XHTTP
+          SUB
+          "$FILE" parse "$RUNNER_TEMP/test-vless.txt" > "$RUNNER_TEMP/parsed.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          config = json.loads((Path(os.environ["RUNNER_TEMP"]) / "parsed.json").read_text())
+          proxies = [o for o in config.get("outbounds", []) if o.get("type") == "vless"]
+          assert len(proxies) >= 2, "WS / XHTTP VLESS parser did not accept both profiles"
+          print("PASS: native ARM64 binary parses VLESS WS + XHTTP")
+          PY
+      - name: Package locally built binary, source license and checksums
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cp upstream/LICENSE.md "$RUNNER_TEMP/package/LICENSE-HIDDIFY-CORE.md"
+          cat > "$RUNNER_TEMP/package/BUILD-INFO.txt" <<EOF
+          Built by iskyneon/hiddify-unifi GitHub Actions
+          Source: https://github.com/hiddify/hiddify-core
+          Source tag: $CORE_TAG
+          Source SHA: $CORE_COMMIT
+          Target: linux/arm64
+          Build type: native pure-Go (NAIVE=0)
+          This is an experimental Hiddify UniFi test binary, not a production VPN.
+          EOF
+          (
+            cd "$RUNNER_TEMP/package"
+            find bin -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          )
+          mkdir -p dist
+          tar -C "$RUNNER_TEMP/package" -czf "dist/$BUNDLE" .
+          sha256sum "dist/$BUNDLE" > dist/SHA256SUMS
+          # Never publish a release if archive contents cannot be reverified.
+          mkdir -p "$RUNNER_TEMP/verify"
+          tar -xzf "dist/$BUNDLE" -C "$RUNNER_TEMP/verify"
+          ( cd "$RUNNER_TEMP/verify" && sha256sum -c SHA256SUMS )
+          echo "PASS: independently compiled ARM64 binary and distributable archive verified"
+      - name: Upload compiled binary package for audit
+        uses: actions/upload-artifact@v4
+        with:
+          name: hiddify-unifi-core-v6.0.0-arm64-source-build-b1
+          path: |
+            dist/hiddify-unifi-core-v6.0.0-linux-arm64.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Publish compiled binary as own GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified GitHub Actions build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: hiddify-unifi-core-v6.0.0-arm64-source-build-b1
+          path: dist
+      - name: Verify checksum before publishing
+        run: |
+          set -Eeuo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS
+      - name: Publish immutable test release (do not overwrite existing)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite build $RELEASE_TAG" >&2
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" \
+            "dist/$BUNDLE" dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Hiddify Core v6.0.0 · ARM64 source build b1" \
+            --notes "Compiled on GitHub Actions ARM64 from upstream pinned commit e2975bc3daf6a7571623637deebd9beb54fcfaba. No device-side compilation. Experimental Hiddify UniFi test client only, not production routing." \
+            --prerelease
+          echo "Published compiled ARM64 package in this repository's Releases."
