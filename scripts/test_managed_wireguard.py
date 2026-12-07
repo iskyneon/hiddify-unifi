@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+"""Disposable ARM64 CI proof of the unchanged production WG endpoint config.
+
+No UniFi API is called. No router is contacted. All kernel interfaces other
+than an explicitly tracked ingress test veth live in disposable namespaces.
+Private subscription material, generated keys, configs and Core logs are
+never printed or uploaded.
+"""
+from __future__ import annotations
+
+import hashlib
+import http.server
+import ipaddress
+import json
+import os
+from pathlib import Path
+import platform
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from hiddify_unifi.endpoint import EndpointError, prepare
+from hiddify_unifi.engine import render_core_config, slot_spec
+from hiddify_unifi.live_test import subscription_from_environment, transport_description
+from hiddify_unifi.subscriptions import SubscriptionStore, parse_config_with_core
+
+HTTPS_HOST = "cp.cloudflare.com"
+HTTPS_URL = "https://cp.cloudflare.com/generate_204"
+
+
+class ProofError(Exception):
+    pass
+
+
+def run(args: list[str], *, timeout: float = 25, check: bool = True,
+        input: bytes | None = None) -> subprocess.CompletedProcess:
+    try:
+        result = subprocess.run(args, input=input, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, timeout=timeout, env=CLEAN_ENV)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ProofError("A required test command failed or timed out") from exc
+    if check and result.returncode:
+        # Exceptions must never echo argv or command stderr (which may contain
+        # remote server information or native client key material).
+        raise ProofError("A required test command returned an error")
+    return result
+
+
+def ns(name: str, *args: str, **kwargs) -> subprocess.CompletedProcess:
+    return run(["ip", "netns", "exec", name, *args], **kwargs)
+
+
+def put(path: Path, data: bytes | str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.write_bytes(data.encode() if isinstance(data, str) else data)
+    path.chmod(0o600)
+
+
+def pass_check(message: str) -> None:
+    print("PASS: " + message, flush=True)
+
+
+class Proof:
+    def __init__(self, directory: Path, core: Path):
+        self.directory, self.core = directory, core
+        self.proc: subprocess.Popen | None = None
+        self.log = None
+        self.namespaces: list[str] = []
+        self.host_links: list[str] = []
+        self.prefix = "hg" + os.urandom(3).hex()
+        self.defaults = run(["ip", "-4", "route", "show", "default"]).stdout
+
+    def namespace(self, suffix: str) -> str:
+        name = self.prefix + suffix
+        run(["ip", "netns", "add", name])
+        self.namespaces.append(name)
+        run(["ip", "-n", name, "link", "set", "lo", "up"])
+        return name
+
+    def stop(self) -> None:
+        if self.proc is not None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait(timeout=5)
+            self.proc = None
+        if self.log is not None:
+            self.log.close()
+            self.log = None
+
+    def close(self) -> None:
+        self.stop()
+        for name in reversed(self.namespaces):
+            run(["ip", "netns", "del", name], check=False)
+        for name in reversed(self.host_links):
+            run(["ip", "link", "del", name], check=False)
+        if run(["ip", "-4", "route", "show", "default"]).stdout != self.defaults:
+            raise ProofError("Host default route changed during the isolated proof")
+
+    def start(self, result: dict) -> bool:
+        self.stop()
+        folder = self.directory / "managed" / "1"
+        put(folder / "core.json", result["config"])
+        put(folder / "native-client.conf", result["native_config"])
+        put(folder / "identity.json", json.dumps(result["identity"]))
+        self.log = (self.directory / "core-private.log").open("wb")
+        self.proc = subprocess.Popen(
+            ["setpriv", "--bounding-set=-all,+net_raw", "--no-new-privs",
+             str(self.core), "srun", "-c", str(folder / "core.json")],
+            stdout=self.log, stderr=subprocess.STDOUT, env=CLEAN_ENV,
+        )
+        for _ in range(80):
+            if self.proc.poll() is not None:
+                return False
+            try:
+                with socket.create_connection(("127.0.0.1", result["health_port"]), timeout=.2):
+                    status = Path(f"/proc/{self.proc.pid}/status").read_text()
+                    caps = {line.split(":")[0]: int(line.split(":")[1].strip(), 16)
+                            for line in status.splitlines() if line.startswith(("CapBnd:", "CapEff:"))}
+                    if caps != {"CapBnd": 1 << 13, "CapEff": 1 << 13}:
+                        raise ProofError("Core did not run with only CAP_NET_RAW")
+                    return True
+            except OSError:
+                time.sleep(.1)
+        return False
+
+    def https(self, *, namespace: str | None = None, proxy: int | None = None,
+              target_ip: str | None = None, timeout: int = 20) -> bool:
+        args = ["curl", "-4", "--silent", "--output", "/dev/null", "--write-out", "%{http_code}",
+                "--connect-timeout", str(min(timeout, 10)), "--max-time", str(timeout)]
+        if proxy is not None:
+            args += ["--noproxy", "", "--proxy", f"socks5h://127.0.0.1:{proxy}"]
+        else:
+            args += ["--noproxy", "*", "--proxy", ""]
+        if target_ip is not None:
+            args += ["--resolve", f"{HTTPS_HOST}:443:{target_ip}"]
+        args.append(HTTPS_URL)
+        result = ns(namespace, *args, timeout=timeout + 3, check=False) if namespace else run(
+            args, timeout=timeout + 3, check=False)
+        return result.returncode == 0 and result.stdout == b"204"
+
+    @staticmethod
+    def dns(namespace: str, timeout: int = 10) -> bool:
+        result = ns(namespace, "dig", "+short", f"+time={timeout}", "+tries=1",
+                    "@1.1.1.1", "cloudflare.com", "A", timeout=timeout + 3, check=False)
+        if result.returncode:
+            return False
+        for line in result.stdout.splitlines():
+            try:
+                if ipaddress.ip_address(line.decode("ascii")).version == 4:
+                    return True
+            except (ValueError, UnicodeError):
+                pass
+        return False
+
+    def reject_nonloopback(self, native_config: str) -> None:
+        """A peer with the RIGHT keys must not handshake through a host veth."""
+        bad = self.namespace("bad")
+        outside = self.prefix + "o"
+        run(["ip", "link", "add", outside, "type", "veth", "peer", "name", "outside",
+             "netns", bad])
+        self.host_links.append(outside)
+        run(["ip", "addr", "add", "10.254.242.1/30", "dev", outside])
+        run(["ip", "link", "set", outside, "up"])
+        run(["ip", "-n", bad, "addr", "add", "10.254.242.2/30", "dev", "outside"])
+        run(["ip", "-n", bad, "link", "set", "outside", "up"])
+        # Prove this is a working ingress path, not a disconnected negative test.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as control:
+            control.bind(("10.254.242.1", 53011))
+            control.settimeout(4)
+            received: list[bytes] = []
+
+            def receive():
+                try:
+                    data, peer = control.recvfrom(1024)
+                    received.append(data)
+                    control.sendto(data, peer)
+                except OSError:
+                    return
+
+            thread = threading.Thread(target=receive, daemon=True)
+            thread.start()
+            ns(bad, "python3", "-c", "import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); "
+               "s.settimeout(3); s.sendto(b'ingress-control',('10.254.242.1',53011)); "
+               "assert s.recv(64)==b'ingress-control'")
+            thread.join(timeout=4)
+            if received != [b"ingress-control"]:
+                raise ProofError("The external ingress control packet was not received")
+        wrong_path = native_config.replace("127.0.0.1:53001", "10.254.242.1:53001")
+        wrong_path = wrong_path.replace("PersistentKeepalive = 15", "PersistentKeepalive = 1")
+        self.configure_peer(bad, "publicprobe", wrong_path, born_on_host=False)
+        run(["ip", "-n", bad, "route", "add", "203.0.113.1/32", "dev", "publicprobe"])
+        ns(bad, "ping", "-c", "1", "-W", "1", "203.0.113.1", timeout=3, check=False)
+        time.sleep(3)
+        handshakes = ns(bad, "wg", "show", "publicprobe", "latest-handshakes").stdout.splitlines()
+        if len(handshakes) != 1 or handshakes[0].split()[-1] != b"0":
+            raise ProofError("A valid native peer reached the endpoint over a nonloopback interface")
+        run(["ip", "netns", "del", bad])
+        self.namespaces.remove(bad)
+        run(["ip", "link", "del", outside], check=False)
+        self.host_links.remove(outside)
+        pass_check("authenticated WireGuard peer rejected on working nonloopback ingress")
+
+    def configure_peer(self, namespace: str, name: str, native_config: str,
+                       *, born_on_host: bool) -> None:
+        config_path = self.directory / (name + ".conf")
+        put(config_path, native_config)
+        stripped = run(["wg-quick", "strip", str(config_path)]).stdout
+        put(config_path, stripped)
+        if born_on_host:
+            run(["ip", "link", "add", name, "type", "wireguard"])
+            self.host_links.append(name)
+            run(["wg", "setconf", name, str(config_path)])
+            run(["ip", "link", "set", name, "netns", namespace])
+            self.host_links.remove(name)
+        else:
+            run(["ip", "-n", namespace, "link", "add", name, "type", "wireguard"])
+            ns(namespace, "wg", "setconf", name, str(config_path))
+        run(["ip", "-n", namespace, "addr", "add", "10.254.244.6/32", "dev", name])
+        run(["ip", "-n", namespace, "link", "set", name, "mtu", "1280", "up"])
+
+    def native_and_lan(self, native_config: str) -> tuple[str, str, str]:
+        native, lan = self.namespace("native"), self.namespace("lan")
+        interface = self.prefix + "wg"
+        self.configure_peer(native, interface, native_config, born_on_host=True)
+        run(["ip", "-n", native, "route", "add", "default", "dev", interface])
+        run(["ip", "-n", native, "link", "add", "lan", "type", "veth", "peer",
+             "name", "gateway", "netns", lan])
+        run(["ip", "-n", native, "addr", "add", "192.0.2.1/24", "dev", "lan"])
+        run(["ip", "-n", native, "link", "set", "lan", "up"])
+        run(["ip", "-n", lan, "addr", "add", "192.0.2.2/24", "dev", "gateway"])
+        run(["ip", "-n", lan, "link", "set", "gateway", "up"])
+        run(["ip", "-n", lan, "route", "add", "default", "via", "192.0.2.1"])
+        ns(native, "sysctl", "-qw", "net.ipv4.ip_forward=1")
+        ns(native, "sysctl", "-qw", "net.ipv4.conf.all.rp_filter=0")
+        # There is deliberately no source NAT: the endpoint must accept and
+        # return traffic for 192.0.2.2 as well as native client 10.254.244.6.
+        return native, lan, interface
+
+    @staticmethod
+    def no_local_service_exposure(native: str) -> None:
+        hits: list[bool] = []
+
+        class Sentinel(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(True)
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        with http.server.HTTPServer(("127.0.0.1", 0), Sentinel) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            port = server.server_address[1]
+            run(["curl", "--silent", "--noproxy", "*", "--max-time", "2",
+                 f"http://127.0.0.1:{port}/"])
+            if hits != [True]:
+                raise ProofError("Local service exposure control failed")
+            hits.clear()
+            result = ns(native, "curl", "--silent", "--noproxy", "*", "--max-time", "3",
+                        f"http://10.254.244.5:{port}/", check=False, timeout=5)
+            server.shutdown()
+            thread.join(timeout=2)
+            if result.returncode == 0 or hits:
+                raise ProofError("Endpoint own address exposed a host loopback service")
+        pass_check("endpoint own address cannot reach a host loopback HTTP service")
+
+
+def main() -> int:
+    if (os.geteuid() != 0 or os.environ.get("GITHUB_ACTIONS") != "true"
+            or os.environ.get("HIDDIFY_DISPOSABLE_CI") != "1"
+            or platform.machine() not in {"aarch64", "arm64"}):
+        raise ProofError("This proof requires the disposable GitHub ARM64 runner")
+    os.umask(0o077)
+    workspace = Path(os.environ["GITHUB_WORKSPACE"])
+    core = workspace / "src" / "bin" / "hiddify-core"
+    version = json.loads((core.parent / "versions.json").read_text())["components"]["hiddify-core"]
+    if hashlib.sha256(core.read_bytes()).hexdigest() != version["binary_sha256"]:
+        raise ProofError("Bundled Core binary does not match the pinned product SHA-256")
+    wanted = os.environ.get("HIDDIFY_TRANSPORT")
+    if wanted not in {"ws", "xhttp"}:
+        raise ProofError("A WS or XHTTP transport matrix entry is required")
+    target_ip = socket.getaddrinfo(HTTPS_HOST, 443, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
+    with tempfile.TemporaryDirectory(prefix="managed-wg-", dir=os.environ["RUNNER_TEMP"]) as temporary:
+        directory = Path(temporary)
+        (directory / "bin").mkdir(mode=0o700)
+        (directory / "bin" / "hiddify-core").symlink_to(core)
+        parsed: dict = {}
+
+        def parser(content: bytes):
+            from hiddify_unifi.subscriptions import endpoints_from_config
+            parsed.update(parse_config_with_core(content, str(core)))
+            return endpoints_from_config(parsed)
+
+        store = SubscriptionStore(directory, core_binary=str(core), parser=parser)
+        record = store.add("private-ci", subscription_from_environment())
+        candidates = []
+        for endpoint in record["endpoints"]:
+            try:
+                config = render_core_config(parsed, endpoint["id"], 1)
+                if endpoint["protocol"] == "vless" and transport_description(config).split("+")[0] == wanted:
+                    candidates.append(endpoint["id"])
+            except ValueError:
+                continue
+        if not candidates:
+            raise ProofError("The private subscription has no matching supported transport")
+        proof = Proof(directory, core)
+        try:
+            selected = None
+            for candidate in candidates[:4]:
+                result = prepare(directory, 1, "private-ci", candidate)
+                if proof.start(result) and proof.https(proxy=result["health_port"]):
+                    selected = result
+                    break
+            if selected is None:
+                raise ProofError("No production-rendered endpoint passed startup and proxy HTTPS health")
+            pass_check("exact bundled Core started production config with only CAP_NET_RAW; proxy HTTPS 204")
+            proof.reject_nonloopback(selected["native_config"])
+            native, lan, interface = proof.native_and_lan(selected["native_config"])
+            for label, namespace in (("native client IPv4 source", native), ("forwarded LAN IPv4 source without NAT", lan)):
+                if not proof.https(namespace=namespace, target_ip=target_ip):
+                    raise ProofError("HTTPS 204 failed through " + label)
+                if not proof.dns(namespace):
+                    raise ProofError("UDP DNS failed through " + label)
+                pass_check(label + " carried real HTTPS 204 and UDP DNS over userspace WG and VLESS")
+            handshake = ns(native, "wg", "show", interface, "latest-handshakes").stdout.splitlines()
+            if len(handshake) != 1 or int(handshake[0].split()[-1]) <= 0:
+                raise ProofError("Native loopback peer did not complete a WireGuard handshake")
+            counters = ns(native, "wg", "show", interface, "transfer").stdout.splitlines()
+            if len(counters) != 1 or any(int(v) <= 0 for v in counters[0].split()[-2:]):
+                raise ProofError("WireGuard transfer counters did not record bidirectional data")
+            pass_check("loopback peer completed authenticated WireGuard handshake and bidirectional transfer")
+            proof.no_local_service_exposure(native)
+            proof.stop()
+            for namespace in (native, lan):
+                if (proof.https(namespace=namespace, target_ip=target_ip, timeout=4)
+                        or proof.dns(namespace, timeout=2)):
+                    raise ProofError("Traffic escaped after Core stopped")
+            if not proof.https(target_ip=target_ip):
+                raise ProofError("Host WAN control failed after Core stopped")
+            pass_check("Core stop blocked native and forwarded LAN HTTPS/DNS while host WAN remained usable")
+        finally:
+            proof.close()
+    pass_check("temporary namespaces cleaned and host default route unchanged; no UniFi API was used")
+    return 0
+
+
+CLEAN_ENV = {key: value for key, value in os.environ.items()
+             if key != "HIDDIFY_SUBSCRIPTION_URL" and "proxy" not in key.lower()}
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (ProofError, EndpointError) as exc:
+        print("FAIL: " + str(exc), file=sys.stderr, flush=True)
+        sys.exit(1)
+    except Exception:
+        # A traceback might include downloaded configuration. Keep failures
+        # private and report the stage through the preceding controlled PASS.
+        print("FAIL: managed WireGuard proof could not complete", file=sys.stderr, flush=True)
+        sys.exit(1)

@@ -1,0 +1,49 @@
+name: Managed WireGuard endpoint ARM64 proof
+
+on:
+  push:
+    branches: [managed-native-connections]
+    paths:
+      - ".github/workflows/managed-wireguard.yml"
+      - "scripts/test_managed_wireguard.py"
+      - "src/hiddify_unifi/endpoint.py"
+      - "src/bin/versions.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: managed-wireguard-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  endpoint:
+    name: Native WireGuard to VLESS ${{ matrix.transport }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        transport: [ws, xhttp]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install disposable runner networking tools
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wireguard-tools dnsutils iproute2 curl util-linux
+      - name: Exercise unchanged production renderer and exact bundled Core
+        env:
+          HIDDIFY_SUBSCRIPTION_URL: ${{ secrets.HIDDIFY_SUBSCRIPTION_URL }}
+          HIDDIFY_TRANSPORT: ${{ matrix.transport }}
+          HIDDIFY_DISPOSABLE_CI: "1"
+        run: |
+          set -Eeuo pipefail
+          if [[ -z "$HIDDIFY_SUBSCRIPTION_URL" ]]; then
+            echo "::error::Existing private HIDDIFY_SUBSCRIPTION_URL secret is required"
+            exit 1
+          fi
+          chmod +x src/bin/hiddify-core
+          sudo --preserve-env=HIDDIFY_SUBSCRIPTION_URL,HIDDIFY_TRANSPORT,HIDDIFY_DISPOSABLE_CI,GITHUB_ACTIONS,GITHUB_WORKSPACE,RUNNER_TEMP \
+            env PYTHONPATH="$GITHUB_WORKSPACE/src" python3 scripts/test_managed_wireguard.py
