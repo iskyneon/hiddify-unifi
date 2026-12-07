@@ -2,12 +2,9 @@ name: Publish Hiddify one-command release installer
 
 on:
   push:
-    branches: [managed-native-connections]
+    branches: [release/0.3.5]
     paths:
       - .github/workflows/publish-managed-installer.yml
-      - install.sh
-      - scripts/test_public_managed_installer.sh
-      - docs/releases/v0.3.4.md
   workflow_dispatch:
 
 permissions:
@@ -15,22 +12,22 @@ permissions:
   actions: read
 
 concurrency:
-  group: publish-hiddify-release-0-3-4
+  group: publish-hiddify-release-0-3-5
   cancel-in-progress: false
 
 env:
-  PRODUCT_TAG: v0.3.4
-  SOURCE_SHA: 70eec67b815d0302a6851a85d5f8dfc9a61e66b3
-  SOURCE_RUN: "47916960435"
-  SOURCE_ARTIFACT: "16102603897"
-  ARTIFACT_SHA256: a7dbbbe2a3562cddddeb60079b9e637d6eb700963c1ef51462a923da1c1102ef
-  BUNDLE: hiddify-unifi-v0.3.4.run
-  CHECKSUM: hiddify-unifi-v0.3.4.sha256
+  PRODUCT_TAG: v0.3.5
+  SOURCE_SHA: 108a9e0a90181a3d788581f960714f3f6325e4ce
+  SOURCE_RUN: "47926972520"
+  SOURCE_ARTIFACT: "16109050073"
+  ARTIFACT_SHA256: acd1baea87ceb9c7d9d2a40026625355c3f96ebc9ab4f5c45cbab8f9e9fc4548
+  BUNDLE: hiddify-unifi-v0.3.5.run
+  CHECKSUM: hiddify-unifi-v0.3.5.sha256
 
 jobs:
   publish:
     name: Publish the exact verified release installer
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
@@ -44,6 +41,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -Eeuo pipefail
+          if [[ ! "$SOURCE_RUN" =~ ^[0-9]+$ || ! "$SOURCE_ARTIFACT" =~ ^[0-9]+$ || ! "$ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Release evidence must be filled in after the source workflow succeeds" >&2
+            exit 1
+          fi
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" > "$RUNNER_TEMP/source-run.json"
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT" > "$RUNNER_TEMP/source-artifact.json"
           python3 - <<'PY'
@@ -57,12 +58,12 @@ jobs:
           assert artifact['id'] == int(os.environ['SOURCE_ARTIFACT']) and not artifact['expired']
           assert artifact['workflow_run']['id'] == int(os.environ['SOURCE_RUN'])
           assert artifact['workflow_run']['head_sha'] == os.environ['SOURCE_SHA']
-          assert artifact['name'] == 'hiddify-unifi-managed-development-' + os.environ['SOURCE_SHA']
+          assert artifact['name'] == 'hiddify-unifi-release-' + os.environ['SOURCE_SHA']
           assert artifact['digest'] == 'sha256:' + os.environ['ARTIFACT_SHA256']
-          print('PASS: artifact belongs to the successful listener, policy-routed WS/XHTTP, candidate, browser and package run')
+          print('PASS: artifact belongs to the successful native browser and ARM64 package/install validation run')
           PY
           git diff --exit-code "$SOURCE_SHA" "$GITHUB_SHA" -- \
-            src/hiddify_unifi src/bin deploy web src/build.py scripts/product_loader.sh.in scripts/sync_policy_core.py
+            src/hiddify_unifi src/bin deploy web src/build.py scripts/product_loader.sh.in scripts/sync_policy_core.py install.sh pyproject.toml
           echo "PASS: runtime and packaging inputs are unchanged from the tested build"
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ARTIFACT/zip" > "$RUNNER_TEMP/verified-artifact.zip"
           printf '%s  %s\n' "$ARTIFACT_SHA256" "$RUNNER_TEMP/verified-artifact.zip" | sha256sum -c -
@@ -77,13 +78,28 @@ jobs:
           PY
           cd dist
           sha256sum -c "$CHECKSUM"
-      - name: Publish the complete package and version-pinned bootstrap
+      - name: Publish the complete package and stable latest bootstrap
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -Eeuo pipefail
           sh -n install.sh
           bash -n scripts/test_public_managed_installer.sh
+          cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
+          ## Hiddify UniFi 0.3.5
+
+          - Native UniFi buttons: blue actions, red destructive actions and pale disabled controls.
+          - The page subtitle matches the left menu: Hiddify subscriptions and connections.
+          - The Hiddify panel and its sections use the full available UniFi content width.
+          - The application now uses the native Hiddify Client tab only; the separate standalone page and its assets are removed.
+          - A stable latest installer URL handles installation and upgrades: https://github.com/iskyneon/hiddify-unifi/releases/latest/download/install.sh
+
+          ```bash
+          curl -fsSL https://github.com/iskyneon/hiddify-unifi/releases/latest/download/install.sh -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh
+          ```
+
+          This release reuses the existing bundled ARM64 Core. VPN transport and routing code are unchanged.
+          NOTES
           if gh release view "$PRODUCT_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             mkdir -p "$RUNNER_TEMP/existing-release"
             gh release download "$PRODUCT_TAG" --repo "$GITHUB_REPOSITORY" \
@@ -100,11 +116,11 @@ jobs:
             gh release create "$PRODUCT_TAG" "dist/$BUNDLE" "dist/$CHECKSUM" install.sh \
               --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
               --title "Hiddify UniFi $PRODUCT_TAG" \
-              --notes-file "docs/releases/$PRODUCT_TAG.md" --latest
+              --notes-file "$RUNNER_TEMP/release-notes.md" --latest
           fi
 
   public-install:
-    name: Install and auto-upgrade using the anonymous public one-command bootstrap
+    name: Install and auto-upgrade using the anonymous public latest bootstrap
     needs: publish
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
