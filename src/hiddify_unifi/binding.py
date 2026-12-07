@@ -47,6 +47,11 @@ def _wireguard_values(path: Path) -> dict[str, dict[str, str]]:
         if current is None or "=" not in stripped:
             raise BindingError("Invalid WireGuard configuration syntax")
         key, value = (part.strip() for part in stripped.split("=", 1))
+        allowed = {"Interface": {"PrivateKey", "Address", "MTU"},
+                   "Peer": {"PublicKey", "Endpoint", "AllowedIPs",
+                            "PersistentKeepalive"}}
+        if key not in allowed[current]:
+            raise BindingError("Unexpected WireGuard configuration field")
         if key in result[current]:
             raise BindingError("Duplicated WireGuard configuration field")
         result[current][key] = value
