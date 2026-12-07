@@ -99,6 +99,7 @@ def render(parsed: object, endpoint_id: str, slot: int, identity: dict) -> dict:
         native, _ = configs(slot,
                             (identity["client_private_key"], identity["client_public_key"]),
                             (identity["bridge_private_key"], identity["bridge_public_key"]))
+        native = native.replace(f"MTU = {TUN_MTU}\n", f"DNS = 1.1.1.1\nMTU = {TUN_MTU}\n")
     except (EngineConfigError, BridgeError) as exc:
         raise EndpointError(str(exc)) from exc
     transport = selected.get("transport")

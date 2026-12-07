@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import socket
 import subprocess
 import sys
@@ -22,10 +23,10 @@ import tempfile
 import threading
 import time
 
-from hiddify_unifi.endpoint import EndpointError, prepare
+from hiddify_unifi.endpoint import EndpointError, new_identity, prepare, render
 from hiddify_unifi.engine import render_core_config, slot_spec
 from hiddify_unifi.live_test import subscription_from_environment, transport_description
-from hiddify_unifi.subscriptions import SubscriptionStore, parse_config_with_core
+from hiddify_unifi.subscriptions import SubscriptionStore, endpoints_from_config, parse_config_with_core
 
 HTTPS_HOST = "cp.cloudflare.com"
 HTTPS_URL = "https://cp.cloudflare.com/generate_204"
@@ -70,6 +71,7 @@ class Proof:
         self.log = None
         self.namespaces: list[str] = []
         self.host_links: list[str] = []
+        self.startup_state = "not-started"
         self.prefix = "hg" + os.urandom(3).hex()
         self.defaults = run(["ip", "-4", "route", "show", "default"]).stdout
 
@@ -112,10 +114,13 @@ class Proof:
         self.proc = subprocess.Popen(
             ["setpriv", "--bounding-set=-all,+net_raw", "--no-new-privs",
              str(self.core), "srun", "-c", str(folder / "core.json")],
-            stdout=self.log, stderr=subprocess.STDOUT, env=CLEAN_ENV,
+            stdout=self.log, stderr=subprocess.STDOUT, cwd=folder,
+            env={**CLEAN_ENV, "HOME": str(folder)},
         )
+        self.startup_state = "waiting-for-listener"
         for _ in range(80):
             if self.proc.poll() is not None:
+                self.startup_state = "core-exit-" + str(self.proc.returncode)
                 return False
             try:
                 with socket.create_connection(("127.0.0.1", result["health_port"]), timeout=.2):
@@ -124,9 +129,11 @@ class Proof:
                             for line in status.splitlines() if line.startswith(("CapBnd:", "CapEff:"))}
                     if caps != {"CapBnd": 1 << 13, "CapEff": 1 << 13}:
                         raise ProofError("Core did not run with only CAP_NET_RAW")
+                    self.startup_state = "listener-ready"
                     return True
             except OSError:
                 time.sleep(.1)
+        self.startup_state = "listener-timeout"
         return False
 
     def https(self, *, namespace: str | None = None, proxy: int | None = None,
@@ -273,6 +280,37 @@ class Proof:
         pass_check("endpoint own address cannot reach a host loopback HTTP service")
 
 
+def public_startup_fixture(directory: Path, core: Path) -> None:
+    """Diagnose binary support before downloading any private subscription.
+
+    Only this fully synthetic startup can emit its finite error excerpt. Its
+    destination and UUID are public documentation values; generated WG keys
+    and paths are replaced. Private subscription Core stderr stays private.
+    """
+    parsed = {"outbounds": [{"type": "vless", "tag": "public-startup-fixture",
+                            "server": "192.0.2.1", "server_port": 443,
+                            "uuid": "11111111-1111-4111-8111-111111111111"}]}
+    result = render(parsed, endpoints_from_config(parsed)[0]["id"], 1, new_identity(1))
+    proof = Proof(directory, core)
+    try:
+        if not proof.start(result):
+            proof.stop()
+            text = (directory / "core-private.log").read_text(errors="replace")
+            text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+            for key, value in result["identity"].items():
+                if key.endswith("_key"):
+                    text = text.replace(value, "[fixture-key]")
+            text = text.replace(str(directory), "[fixture]")
+            lines = [line for line in text.splitlines()
+                     if any(token in line.lower() for token in ("fatal", "error", "panic", "failed"))]
+            for line in lines[-3:]:
+                print("PUBLIC FIXTURE DIAGNOSTIC: " + line[:500], flush=True)
+            raise ProofError("Synthetic production endpoint startup failed (" + proof.startup_state + ")")
+    finally:
+        proof.close()
+    pass_check("synthetic production endpoint started before accessing private subscription")
+
+
 def main() -> int:
     if (os.geteuid() != 0 or os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("HIDDIFY_DISPOSABLE_CI") != "1"
@@ -292,10 +330,10 @@ def main() -> int:
         directory = Path(temporary)
         (directory / "bin").mkdir(mode=0o700)
         (directory / "bin" / "hiddify-core").symlink_to(core)
+        public_startup_fixture(directory, core)
         parsed: dict = {}
 
         def parser(content: bytes):
-            from hiddify_unifi.subscriptions import endpoints_from_config
             parsed.update(parse_config_with_core(content, str(core)))
             return endpoints_from_config(parsed)
 
@@ -319,6 +357,7 @@ def main() -> int:
                 if proof.start(result) and proof.https(proxy=result["health_port"]):
                     selected = result
                     break
+                print("CHECK: private candidate unavailable (" + proof.startup_state + ")", flush=True)
             if selected is None:
                 raise ProofError("No production-rendered endpoint passed startup and proxy HTTPS health")
             pass_check("exact bundled Core started production config with only CAP_NET_RAW; proxy HTTPS 204")
@@ -339,6 +378,10 @@ def main() -> int:
             pass_check("loopback peer completed authenticated WireGuard handshake and bidirectional transfer")
             proof.no_local_service_exposure(native)
             proof.stop()
+            if {path.name for path in (directory / "managed" / "1").iterdir()} != {
+                    "core.json", "identity.json", "native-client.conf"}:
+                raise ProofError("Core created unexpected files in the managed connection directory")
+            pass_check("Core kept the managed working directory limited to its owned configuration files")
             for namespace in (native, lan):
                 if (proof.https(namespace=namespace, target_ip=target_ip, timeout=4)
                         or proof.dns(namespace, timeout=2)):
