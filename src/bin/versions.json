@@ -9,7 +9,11 @@
       "source_commit": "e2975bc3daf6a7571623637deebd9beb54fcfaba",
       "release_tag": "core-v6.0.0-arm64-b1",
       "archive": "hiddify-unifi-core-v6.0.0-linux-arm64.tar.gz",
-      "sha256": "ec9ee7e7e480f7f07a2a3899f8893527d481aceba996f232b151b4f8653da200"
+      "sha256": "ec9ee7e7e480f7f07a2a3899f8893527d481aceba996f232b151b4f8653da200",
+      "binary_sha256": "99e0e9b1be0e2be95f62fe221d2c57802ffc79f2fb4eb393ac43deebf12a828f",
+      "product_release": "v0.1.0-alpha.1",
+      "bundled": true
     }
-  }
+  },
+  "architecture": "linux/arm64"
 }
