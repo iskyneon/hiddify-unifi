@@ -49,6 +49,7 @@ Manage subscription servers through native UniFi VPN profiles, assign routing po
 | --- | --- | --- |
 | UDM Pro | 6.0.19 | 11.1.61 |
 | UDR 7 | 6.0.19 | 11.1.61 |
+| UCG Ultra | 6.0.19 | 11.1.61 |
 
 
 **Requirements:** ARM64 UniFi gateway, root shell access, Python 3.10 or later, native WireGuard support and an available VPN client slot.
