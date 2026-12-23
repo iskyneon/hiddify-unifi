@@ -88,6 +88,22 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(row["native_handshake"], int(self.now))
         self.assertEqual(row["native_handshake_state"], "fresh")
 
+    def test_reboot_recovers_owned_profile_with_interrupted_atomic_write(self):
+        self.create()
+        record = managed.read_record(self.root, 1)
+        self.engine.running.clear()  # The router reboot stopped every process.
+        self.engine.calls.clear()
+        with tempfile.NamedTemporaryFile(prefix=".pending-", dir=self.root / "managed/1", delete=False) as pending:
+            pending.write(b"partial write")
+        self.settle()
+        row = self.state()
+        self.assertEqual(row["state"], "online")
+        self.assertEqual(row["name"], "Home VPN")
+        self.assertEqual(row["connection_id"], record["connection_id"])
+        self.assertEqual(row["network_id"], record["network_id"])
+        self.assertIn(1, self.engine.running)
+        self.assertEqual(self.api.calls, [("create",)])
+
     def test_native_disable_and_enable_drive_engine_without_policy_changes(self):
         self.create()
         self.settle()

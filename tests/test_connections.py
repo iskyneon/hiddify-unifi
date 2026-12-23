@@ -2,6 +2,7 @@
 import base64
 import copy
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -581,6 +582,86 @@ class ManagedConnectionsTests(unittest.TestCase):
             self.create()
         self.assertEqual(self.api.calls, [])
         self.assertFalse((self.root / "managed/1").exists())
+
+    def test_uncommitted_atomic_write_does_not_invalidate_owned_profile(self):
+        result = self.create()
+        path = self.root / "managed/1"
+        record = managed.read_record(self.root, 1)
+        committed = {name: (path / name).read_bytes() for name in record["files"]}
+        self.api.policies = [{"_id": "pbr", "name": "VPN policy",
+                              "network_id": result["network_id"], "enabled": True}]
+        # Simulate SIGKILL/power loss after mkstemp and a partial write.
+        with tempfile.NamedTemporaryFile(prefix=".pending-", dir=path, delete=False) as pending:
+            pending.write(b'{"uncommitted":"secret')
+        orphan = Path(pending.name)
+        row = self.manager.status(1)
+        self.assertEqual(row["name"], "Home VPN")
+        self.assertTrue(row["activation_supported"])
+        self.assertEqual(row["network_id"], result["network_id"])
+        self.assertEqual(row["policies"][0]["id"], "pbr")
+        self.assertEqual(managed.records(self.root, strict=True)[0]["connection_id"], record["connection_id"])
+        managed.bundle(self.root, managed.read_record(self.root, 1))
+        self.assertEqual({name: (path / name).read_bytes() for name in committed}, committed)
+        self.assertEqual(orphan.read_bytes(), b'{"uncommitted":"secret')
+        self.assertNotIn("secret", json.dumps(row))
+        self.assertEqual(self.api.calls, [("create",)])
+
+    def test_pending_lookalikes_are_not_accepted_as_owned_files(self):
+        self.create()
+        path = self.root / "managed/1"
+        target = path / "core.json"
+        cases = [
+            (".pending-unexpected-name", lambda p: p.touch(mode=0o600)),
+            (".pending-abcdefgh", lambda p: p.symlink_to(target)),
+            (".pending-abcdefgh", lambda p: p.mkdir(mode=0o700)),
+            (".pending-abcdefgh", lambda p: p.touch(mode=0o644)),
+            (".pending-abcdefgh", lambda p: os.link(target, p)),
+            ("unrecognized.json", lambda p: p.touch(mode=0o600)),
+        ]
+        for name, create in cases:
+            with self.subTest(name=name, create=create):
+                item = path / name
+                create(item)
+                try:
+                    row = self.manager.status(1)
+                    self.assertEqual(row["state"], "conflict")
+                    self.assertFalse(row["activation_supported"])
+                    self.assertIn("unexpected or unsafe slot entry", row["message"])
+                    self.assertTrue(item.exists())
+                    with self.assertRaises(managed.ConnectionError):
+                        managed.records(self.root, strict=True)
+                finally:
+                    if item.is_dir() and not item.is_symlink():
+                        item.rmdir()
+                    else:
+                        item.unlink()
+        self.assertEqual(self.api.calls, [("create",)])
+
+    def test_pending_file_never_replaces_invalid_committed_data(self):
+        self.create()
+        path = self.root / "managed/1"
+        with tempfile.NamedTemporaryFile(prefix=".pending-", dir=path, delete=False) as pending:
+            pending.write((path / "connection.json").read_bytes())
+        (path / "connection.json").write_text("not JSON")
+        row = self.manager.status(1)
+        self.assertEqual(row["state"], "conflict")
+        self.assertFalse(row["activation_supported"])
+        self.assertTrue(Path(pending.name).exists())
+        self.assertEqual(self.api.calls, [("create",)])
+
+    def test_pending_file_never_masks_bundle_integrity_failure(self):
+        self.create()
+        path = self.root / "managed/1"
+        with tempfile.NamedTemporaryFile(prefix=".pending-", dir=path, delete=False) as pending:
+            pending.write((path / "core.json").read_bytes())
+        (path / "core.json").write_bytes(b"damaged")
+        row = self.manager.status(1)
+        self.assertEqual(row["state"], "conflict")
+        with self.assertRaisesRegex(managed.ConnectionError, "integrity"):
+            managed.bundle(self.root, managed.read_record(self.root, 1))
+        self.assertEqual((path / "core.json").read_bytes(), b"damaged")
+        self.assertTrue(Path(pending.name).exists())
+        self.assertEqual(self.api.calls, [("create",)])
 
     def test_corrupt_slot_is_reported_without_hiding_other_connections(self):
         self.create()
