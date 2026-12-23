@@ -104,6 +104,20 @@ class MigrationTests(unittest.TestCase):
                          {"migrated": [], "unchanged": [1, 2], "skipped": []})
         self.assertEqual(self.snapshot(), stable)
 
+    def test_upgrade_with_orphaned_atomic_write_preserves_native_identity(self):
+        before = self.save()
+        path = self.root / "managed/1"
+        native = (path / "native-client.conf").read_bytes()
+        with tempfile.NamedTemporaryFile(prefix=".pending-", dir=path, delete=False) as pending:
+            pending.write(b"interrupted write")
+        self.assertEqual(migration.migrate(self.root, clock=lambda: self.now)["migrated"], [1])
+        current = connections.read_record(self.root, 1)
+        self.assertEqual(current["network_id"], before["network_id"])
+        self.assertEqual(current["connection_id"], before["connection_id"])
+        self.assertEqual((path / "native-client.conf").read_bytes(), native)
+        self.assertEqual(Path(pending.name).read_bytes(), b"interrupted write")
+        connections.bundle(self.root, current)
+
     def test_invalid_later_hash_refuses_before_changing_an_earlier_slot(self):
         self.save()
         self.save(2)
@@ -160,7 +174,10 @@ class MigrationTests(unittest.TestCase):
         pending = connections.read_record(self.root, 1)
         self.assertEqual(pending["transaction"], {"kind": "update", "submitted": False})
         self.assertEqual(pending["generation"], original["generation"] + 1)
+        with tempfile.NamedTemporaryFile(prefix=".pending-", dir=self.root / "managed/1", delete=False) as orphan:
+            orphan.write(b"partial commit")
         recovered = self.recover()
+        self.assertEqual(Path(orphan.name).read_bytes(), b"partial commit")
         self.assertIsNone(recovered["transaction"])
         self.assertEqual(recovered["generation"], original["generation"] + 2)
         self.assertEqual(recovered["network_id"], original["network_id"])

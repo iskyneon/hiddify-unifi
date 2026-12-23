@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import stat
 import threading
 import time
 
@@ -34,6 +35,10 @@ FILES = frozenset({"connection.json", "identity.json", "native-client.conf", "co
 
 class ConnectionError(ValueError):
     """An operator-safe error; never include native responses or endpoint secrets."""
+
+
+class _UnsafeSlotEntryError(ConnectionError):
+    """Unexpected contents must not be discarded or treated as owned."""
 
 
 def sha(value: bytes) -> str:
@@ -109,6 +114,23 @@ def read_file(path: Path, maximum: int = 2 * 1024 * 1024) -> bytes:
     return path.read_bytes()
 
 
+def _allowed_slot_entry(path: Path) -> bool:
+    """Recognize only private, uncommitted mkstemp files left by atomic_write.
+
+    A power loss can bypass its finally block. The contents are never read,
+    promoted, or used to establish identity. All committed files must still
+    pass the existing ownership and bundle integrity checks. Retain the
+    temporary files for inspection; do not silently delete unknown data.
+    """
+    if path.name in FILES:
+        return not path.is_symlink() and path.is_file()
+    if not re.fullmatch(r"\.pending-[a-z0-9_]{8}", path.name):
+        return False
+    info = path.lstat()
+    return (stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+            and info.st_uid == os.geteuid() and info.st_nlink == 1)
+
+
 def read_record(root: Path, slot: int) -> dict:
     path = folder(root, slot)
     try:
@@ -117,9 +139,10 @@ def read_record(root: Path, slot: int) -> dict:
                 or value.get("slot") != slot or type(value.get("generation")) is not int
                 or not isinstance(value.get("connection_id"), str) or not re.fullmatch(r"[a-f0-9]{32}", value["connection_id"])
                 or value["generation"] < 1 or type(value.get("enabled")) is not bool
-                or value.get("network_id") and not valid_object_id(value["network_id"])
-                or any(p.name not in FILES or p.is_symlink() or not p.is_file() for p in path.iterdir())):
+                or value.get("network_id") and not valid_object_id(value["network_id"])):
             raise ValueError()
+        if any(not _allowed_slot_entry(entry) for entry in path.iterdir()):
+            raise _UnsafeSlotEntryError("Managed connection ownership record is invalid: unexpected or unsafe slot entry")
         transaction = value.get("transaction")
         if transaction is not None and not isinstance(transaction, dict):
             raise ValueError()
@@ -136,6 +159,8 @@ def read_record(root: Path, slot: int) -> dict:
         selection(value.get("name"), value.get("alias"), value.get("endpoint_id"), value["enabled"])
         selection_options(value.get("selection_mode", "manual"), value.get("candidate_ids", []))
         return value
+    except _UnsafeSlotEntryError:
+        raise
     except (OSError, ValueError, TypeError, KeyError) as error:
         raise ConnectionError("Managed connection ownership record is invalid") from error
 
@@ -147,7 +172,7 @@ def write_record(root: Path, record: dict):
     atomic_write(path, (json.dumps(record, sort_keys=True) + "\n").encode())
 
 
-def records(root: Path, *, strict=False) -> list[dict]:
+def records(root: Path, *, strict=False, errors=None) -> list[dict]:
     managed = Path(root) / "managed"
     if managed.is_symlink():
         raise ConnectionError("Managed connection storage is symlinked")
@@ -156,9 +181,11 @@ def records(root: Path, *, strict=False) -> list[dict]:
         try:
             if folder(root, slot).exists():
                 result.append(read_record(root, slot))
-        except (ConnectionError, OSError):
+        except (ConnectionError, OSError) as error:
             if strict:
                 raise
+            if errors is not None:
+                errors[slot] = error
     return result
 
 
@@ -486,14 +513,18 @@ class ConnectionManager:
 
     def list(self) -> list[dict]:
         with locked(self.root):
-            values = records(self.root)
+            errors = {}
+            values = records(self.root, errors=errors)
             invalid = []
             valid_slots = {r["slot"] for r in values}
             for slot in range(1, 5):
                 path = self.root / "managed" / str(slot)
                 if slot not in valid_slots and (path.exists() or path.is_symlink()):
+                    message = "Managed ownership record is invalid; files were retained"
+                    if isinstance(errors.get(slot), _UnsafeSlotEntryError):
+                        message = "Managed ownership record is invalid: unexpected or unsafe slot entry; files were retained"
                     invalid.append({"slot": slot, "name": "Connection " + str(slot), "state": "conflict", "enabled": False,
-                                    "message": "Managed ownership record is invalid; files were retained", "policies": [],
+                                    "message": message, "policies": [],
                                     "activation_supported": False})
         networks = routes = None
         if self.api is not None:
