@@ -2,7 +2,7 @@ name: Publish Hiddify one-command release installer
 
 on:
   push:
-    branches: [release/0.3.5]
+    branches: [release/0.3.6]
     paths:
       - .github/workflows/publish-managed-installer.yml
   workflow_dispatch:
@@ -12,17 +12,17 @@ permissions:
   actions: read
 
 concurrency:
-  group: publish-hiddify-release-0-3-5
+  group: publish-hiddify-release-0-3-6
   cancel-in-progress: false
 
 env:
-  PRODUCT_TAG: v0.3.5
-  SOURCE_SHA: 108a9e0a90181a3d788581f960714f3f6325e4ce
-  SOURCE_RUN: "47926972520"
-  SOURCE_ARTIFACT: "16109050073"
-  ARTIFACT_SHA256: acd1baea87ceb9c7d9d2a40026625355c3f96ebc9ab4f5c45cbab8f9e9fc4548
-  BUNDLE: hiddify-unifi-v0.3.5.run
-  CHECKSUM: hiddify-unifi-v0.3.5.sha256
+  PRODUCT_TAG: v0.3.6
+  SOURCE_SHA: 3671dab158596994ec29c76d8cca45121d9aea57
+  SOURCE_RUN: "51405713577"
+  SOURCE_ARTIFACT: "17693621386"
+  ARTIFACT_SHA256: 7717f3c4554193025e14a8e73bf0986e590ee252fe700a63bbaeffa715f20411
+  BUNDLE: hiddify-unifi-v0.3.6.run
+  CHECKSUM: hiddify-unifi-v0.3.6.sha256
 
 jobs:
   publish:
@@ -86,19 +86,23 @@ jobs:
           sh -n install.sh
           bash -n scripts/test_public_managed_installer.sh
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
-          ## Hiddify UniFi 0.3.5
+          ## Hiddify UniFi 0.3.6
 
-          - Native UniFi buttons: blue actions, red destructive actions and pale disabled controls.
-          - The page subtitle matches the left menu: Hiddify subscriptions and connections.
-          - The Hiddify panel and its sections use the full available UniFi content width.
-          - The application now uses the native Hiddify Client tab only; the separate standalone page and its assets are removed.
-          - A stable latest installer URL handles installation and upgrades: https://github.com/iskyneon/hiddify-unifi/releases/latest/download/install.sh
+          ### Reboot recovery
+
+          - Fixed the managed ownership conflict caused by an interrupted atomic write leaving a private `.pending-xxxxxxxx` file in a managed connection directory.
+          - Existing native VPN Client IDs, WireGuard keys, selected servers, subscriptions, settings and PBR associations are preserved during upgrade.
+          - Recognized private temporary files are retained and never used as committed metadata. Unexpected files, damaged records and integrity/identity mismatches continue to be rejected.
+          - Atomic writes now synchronize the containing directory after rename for improved crash durability.
+          - Regression coverage verifies reboot recovery, interrupted updates, strict ownership checks and migration from the previous release.
+
+          ### Installation and upgrade
 
           ```bash
           curl -fsSL https://github.com/iskyneon/hiddify-unifi/releases/latest/download/install.sh -o /tmp/hiddify-install.sh && bash /tmp/hiddify-install.sh
           ```
 
-          This release reuses the existing bundled ARM64 Core. VPN transport and routing code are unchanged.
+          The same command upgrades the existing installation; no connection recreation is required. This release reuses the previously bundled ARM64 Core. VPN transport and routing logic remain unchanged.
           NOTES
           if gh release view "$PRODUCT_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             mkdir -p "$RUNNER_TEMP/existing-release"
