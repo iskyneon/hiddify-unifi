@@ -10,7 +10,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 RELEASES = "https://github.com/iskyneon/hiddify-unifi/releases"
-TAG = "v0.3.5"
+TAG = "v0.3.6"
 PACKAGE = b'#!/bin/sh\nprintf "%s\\n" "$1" > "$BOOTSTRAP_EXECUTION_LOG"\n'
 
 
@@ -35,7 +35,7 @@ if url.endswith("/releases/latest"):
     print(os.environ["BOOTSTRAP_LATEST_URL"] if not previous else
           "https://github.com/iskyneon/hiddify-unifi/releases/tag/v9.9.9", end="")
     sys.exit(0)
-if not url.startswith("https://github.com/iskyneon/hiddify-unifi/releases/download/v0.3.5/"):
+if not url.startswith("https://github.com/iskyneon/hiddify-unifi/releases/download/v0.3.6/"):
     sys.exit(22)
 destination = pathlib.Path(args[args.index("-o") + 1])
 source = pathlib.Path(os.environ["BOOTSTRAP_PACKAGE"] if url.endswith(".run") else
@@ -77,11 +77,11 @@ destination.write_bytes(source.read_bytes())
         self.assertFalse(self.executed.exists())
 
     def test_foreign_or_malformed_resolved_tag_never_downloads_a_package(self):
-        invalid = ["https://example.net/releases/tag/v0.3.5",
-                   "https://github.com/other/project/releases/tag/v0.3.5",
+        invalid = ["https://example.net/releases/tag/v0.3.6",
+                   "https://github.com/other/project/releases/tag/v0.3.6",
                    RELEASES + "/latest", RELEASES + "/tag/v0.3", RELEASES + "/tag/v0..5",
-                   RELEASES + "/tag/v0.3.5/extra", RELEASES + "/tag/v0.3.5?redirect=x",
-                   RELEASES + "/tag/v0.3.5#fragment", RELEASES + "/tag/v0.3.5;echo-bad"]
+                   RELEASES + "/tag/v0.3.6/extra", RELEASES + "/tag/v0.3.6?redirect=x",
+                   RELEASES + "/tag/v0.3.6#fragment", RELEASES + "/tag/v0.3.6;echo-bad"]
         for value in invalid:
             with self.subTest(value=value):
                 self.log.unlink(missing_ok=True)

@@ -23,7 +23,7 @@ done
 
 cd "$GITHUB_WORKSPACE"
 PRODUCT_VERSION="${PRODUCT_TAG#v}"
-BASELINE_TAG="v0.3.4"
+BASELINE_TAG="v0.3.5"
 BASELINE_VERSION="${BASELINE_TAG#v}"
 BOOTSTRAP_URL="https://github.com/iskyneon/hiddify-unifi/releases/latest/download/install.sh"
 PROOF_DIR="$(mktemp -d "$RUNNER_TEMP/public-managed-installer.XXXXXX")"
@@ -158,10 +158,15 @@ echo "PASS: anonymous public latest bootstrap selected a fresh installation with
 # not only a newer package with a simulated old interface/configuration.
 sudo env PATH="$MOCK_PATH" bash /tmp/hiddify-install.sh --remove
 sudo python3 scripts/create_unifi_ui_fixture.py restored --root / --snapshot "$SNAPSHOT"
-curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 \
-  "https://raw.githubusercontent.com/iskyneon/hiddify-unifi/$BASELINE_TAG/install.sh" \
-  -o "$PROOF_DIR/baseline-install.sh"
-sudo env PATH="$MOCK_PATH" bash "$PROOF_DIR/baseline-install.sh"
+BASELINE_BUNDLE="hiddify-unifi-$BASELINE_TAG.run"
+BASELINE_CHECKSUM="hiddify-unifi-$BASELINE_TAG.sha256"
+for asset in "$BASELINE_BUNDLE" "$BASELINE_CHECKSUM"; do
+  curl -fsSL --retry 3 --connect-timeout 15 --max-time 240 \
+    "https://github.com/iskyneon/hiddify-unifi/releases/download/$BASELINE_TAG/$asset" \
+    -o "$PROOF_DIR/$asset"
+done
+(cd "$PROOF_DIR" && sha256sum -c "$BASELINE_CHECKSUM")
+sudo env PATH="$MOCK_PATH" sh "$PROOF_DIR/$BASELINE_BUNDLE" --install
 verify_installed empty "$BASELINE_TAG"
 echo "PASS: actual public $BASELINE_TAG baseline installed before the upgrade"
 
@@ -177,7 +182,8 @@ import sys
 
 CONNECTION_ID = '1234567890abcdef1234567890abcdef'
 NETWORK_ID = '12345678-1234-4234-8234-123456789abc'
-BUNDLE_FILES = {'connection.json', 'identity.json', 'native-client.conf', 'core.json'}
+PENDING_FILE = '.pending-reboot01'
+BUNDLE_FILES = {'connection.json', 'identity.json', 'native-client.conf', 'core.json', PENDING_FILE}
 
 
 def require(condition, code):
@@ -261,12 +267,24 @@ def create(root, snapshot):
         atomic_write(directory / name, content)
     write_record(root, record)
     bundle(root, read_record(root, 1))
+    # Reproduce the original post-reboot conflict on the published baseline:
+    # an uncommitted metadata write remains after an abrupt shutdown.
+    pending = b'{"interrupted":'
+    atomic_write(directory / PENDING_FILE, pending)
+    from hiddify_unifi.connections import ConnectionError
+    try:
+        read_record(root, 1)
+    except ConnectionError:
+        pass
+    else:
+        raise SystemExit('FAIL: baseline_did_not_reproduce_ownership_conflict')
     expected = {
         'owner': 'hiddify-unifi-public-installer-proof',
         'record': {key: record[key] for key in (
             'connection_id', 'network_id', 'name', 'alias', 'endpoint_id',
             'endpoint_name', 'protocol', 'enabled', 'state', 'health_port')},
         'generation': record['generation'], 'files': record['files'],
+        'pending_sha256': digest(pending),
         'new_core_sha256': digest(prepared['config']),
         'subscriptions': subscription_hashes(root),
         'beta_data': beta_data_hashes(root),
@@ -306,6 +324,8 @@ def verify(root, expected):
     for name in ('identity.json', 'native-client.conf'):
         require(digest((directory / name).read_bytes()) == expected['files'][name], 'native_identity_changed')
         require(record['files'][name] == expected['files'][name], 'native_identity_record_changed')
+    require(digest((directory / PENDING_FILE).read_bytes()) == expected['pending_sha256'],
+            'uncommitted_file_changed')
     core_hash = digest((directory / 'core.json').read_bytes())
     require(core_hash == expected['new_core_sha256'], 'core_not_migrated_to_current_renderer')
     require(core_hash != expected['files']['core.json'], 'core_not_changed')
@@ -335,7 +355,7 @@ def main():
 
         expected['verified_record_sha256'] = record_hash
         atomic_write(snapshot, (json.dumps(expected, sort_keys=True) + '\n').encode())
-        print('PASS: public upgrade migrated the legacy Core config and preserved keys, native identity, subscription name/content, Beta settings and Events')
+        print('PASS: public upgrade recovered the reboot conflict, migrated the legacy Core config, retained the interrupted write, and preserved native identity, subscriptions, settings and Events')
     elif action == 'remove-fixture':
         require(record_hash == expected.get('verified_record_sha256'), 'changed_fixture_before_cleanup')
         # Delete exactly the verified synthetic bundle, never an unknown slot.

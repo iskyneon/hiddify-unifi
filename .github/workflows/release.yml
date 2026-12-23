@@ -2,7 +2,7 @@ name: Validate complete Hiddify UniFi package
 
 on:
   push:
-    branches: [main, release/0.3.5]
+    branches: [main, release/0.3.6]
     paths:
       - ".github/workflows/release.yml"
       - "deploy/**"
